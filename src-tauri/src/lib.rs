@@ -14,6 +14,7 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use tools::ToolApprovalState;
+use workspace::WorkspaceListing;
 
 #[tauri::command]
 fn get_settings(app: AppHandle) -> Result<AppSettings, String> {
@@ -22,7 +23,49 @@ fn get_settings(app: AppHandle) -> Result<AppSettings, String> {
 
 #[tauri::command]
 fn save_settings(app: AppHandle, new_settings: AppSettings) -> Result<(), String> {
-    settings::save_settings(&app, &new_settings)
+    settings::save_settings(&app, &new_settings)?;
+    if let Ok(dir) = workspace::ensure_workspace_dir(&app, &new_settings.workspace_path) {
+        workspace::allow_workspace_asset_scope(&app, &dir);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn list_workspace_entries(
+    app: AppHandle,
+    relative_path: Option<String>,
+) -> Result<WorkspaceListing, String> {
+    let current_settings = settings::load_settings(&app)?;
+    let workspace_root = workspace::ensure_workspace_dir(&app, &current_settings.workspace_path)?;
+    workspace::allow_workspace_asset_scope(&app, &workspace_root);
+    workspace::list_directory_entries(&workspace_root, relative_path.as_deref().unwrap_or(""))
+}
+
+#[tauri::command]
+fn reveal_workspace_entry(app: AppHandle, relative_path: String) -> Result<(), String> {
+    let current_settings = settings::load_settings(&app)?;
+    let workspace_root = workspace::ensure_workspace_dir(&app, &current_settings.workspace_path)?;
+    let target = workspace::resolve_safe_path(&workspace_root, &relative_path)?;
+    if !target.exists() {
+        return Err(format!("Path does not exist: {}", target.display()));
+    }
+    app.opener()
+        .reveal_item_in_dir(&target)
+        .map_err(|e| format!("Failed to reveal item: {e}"))
+}
+
+#[tauri::command]
+fn open_workspace_entry(app: AppHandle, relative_path: String) -> Result<(), String> {
+    let current_settings = settings::load_settings(&app)?;
+    let workspace_root = workspace::ensure_workspace_dir(&app, &current_settings.workspace_path)?;
+    let target = workspace::resolve_safe_path(&workspace_root, &relative_path)?;
+    if !target.exists() {
+        return Err(format!("Path does not exist: {}", target.display()));
+    }
+    let target_str = target.to_string_lossy().to_string();
+    app.opener()
+        .open_path(&target_str, None::<&str>)
+        .map_err(|e| format!("Failed to open file: {e}"))
 }
 
 #[tauri::command]
@@ -237,6 +280,13 @@ pub fn run() {
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
             let _ = skills::seed_default_skills(app.handle());
             let _ = deps::bin_dir(app.handle());
+            if let Ok(loaded_settings) = settings::load_settings(app.handle()) {
+                if let Ok(dir) =
+                    workspace::ensure_workspace_dir(app.handle(), &loaded_settings.workspace_path)
+                {
+                    workspace::allow_workspace_asset_scope(app.handle(), &dir);
+                }
+            }
             app.manage(database);
             app.manage(GenerationState::default());
             app.manage(ToolApprovalState::default());
@@ -247,6 +297,9 @@ pub fn run() {
             save_settings,
             get_default_workspace,
             open_workspace,
+            list_workspace_entries,
+            reveal_workspace_entry,
+            open_workspace_entry,
             test_connection,
             get_dependencies_status,
             sync_dependencies,

@@ -1,5 +1,6 @@
 import { MessageSquare, Plus, Trash2 } from "lucide-react";
 import { useAppStore } from "../store/useAppStore";
+import { ResizableSidebar } from "./ResizableSidebar";
 
 function formatShortDate(iso: string): string {
   const date = new Date(iso);
@@ -17,7 +18,6 @@ function formatShortDate(iso: string): string {
 }
 
 export function Sidebar() {
-  const sidebarOpen = useAppStore((s) => s.sidebarOpen);
   const conversations = useAppStore((s) => s.conversations);
   const activeConversationId = useAppStore((s) => s.activeConversationId);
   const isStreaming = useAppStore((s) => s.isStreaming);
@@ -25,10 +25,8 @@ export function Sidebar() {
   const createNewChat = useAppStore((s) => s.createNewChat);
   const deleteConversation = useAppStore((s) => s.deleteConversation);
 
-  if (!sidebarOpen) return null;
-
   return (
-    <aside className="flex w-64 shrink-0 flex-col border-r border-zinc-200 bg-zinc-50/90 dark:border-zinc-800/80 dark:bg-zinc-900/60">
+    <ResizableSidebar>
       <div className="p-3">
         <button
           type="button"
@@ -36,8 +34,8 @@ export function Sidebar() {
           onClick={() => void createNewChat()}
           className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-3 py-2.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-indigo-500 disabled:opacity-50"
         >
-          <Plus className="h-4 w-4" />
-          New Chat
+          <Plus className="h-4 w-4 shrink-0" />
+          <span className="truncate">New Chat</span>
         </button>
       </div>
 
@@ -96,6 +94,6 @@ export function Sidebar() {
           </ul>
         )}
       </div>
-    </aside>
+    </ResizableSidebar>
   );
 }

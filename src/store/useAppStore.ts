@@ -7,9 +7,48 @@ import type {
   PendingApproval,
   ThemeMode,
   ToolActivity,
+  WorkspaceEntry,
 } from "../types";
 
-export type ActiveView = "chat" | "settings";
+export type ActiveView = "chat" | "media" | "settings";
+
+export const DEFAULT_SIDEBAR_WIDTH = 256;
+export const MIN_SIDEBAR_WIDTH = 180;
+export const MAX_SIDEBAR_WIDTH = 520;
+const MIN_MAIN_PANE_WIDTH = 320;
+const SIDEBAR_WIDTH_STORAGE_KEY = "ytd-sidebar-width";
+
+export function clampSidebarWidth(width: number): number {
+  const viewportMax =
+    typeof window !== "undefined"
+      ? Math.max(MIN_SIDEBAR_WIDTH, window.innerWidth - MIN_MAIN_PANE_WIDTH)
+      : MAX_SIDEBAR_WIDTH;
+  const maxWidth = Math.min(MAX_SIDEBAR_WIDTH, viewportMax);
+  return Math.round(Math.min(maxWidth, Math.max(MIN_SIDEBAR_WIDTH, width)));
+}
+
+function loadInitialSidebarWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
+    if (raw !== null) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed)) {
+        return clampSidebarWidth(parsed);
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return DEFAULT_SIDEBAR_WIDTH;
+}
+
+function persistSidebarWidth(width: number) {
+  try {
+    window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(width));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 const DEFAULT_SETTINGS: AppSettings = {
   llmUrl: "https://api.openai.com/v1",
@@ -55,6 +94,9 @@ interface AppState {
   initialized: boolean;
   view: ActiveView;
   sidebarOpen: boolean;
+  sidebarWidth: number;
+  selectedMediaFile: WorkspaceEntry | null;
+  chatDraft: string;
   settings: AppSettings;
   conversations: Conversation[];
   activeConversationId: string | null;
@@ -70,6 +112,11 @@ interface AppState {
   setView: (view: ActiveView) => void;
   setSidebarOpen: (open: boolean) => void;
   toggleSidebar: () => void;
+  setSidebarWidth: (width: number) => void;
+  resetSidebarWidth: () => void;
+  setSelectedMediaFile: (file: WorkspaceEntry | null) => void;
+  setChatDraft: (draft: string) => void;
+  askAiAboutFile: (file: WorkspaceEntry) => void;
   saveSettings: (next: AppSettings) => Promise<void>;
   toggleTheme: () => Promise<void>;
   selectConversation: (id: string) => Promise<void>;
@@ -90,6 +137,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   initialized: false,
   view: "chat",
   sidebarOpen: true,
+  sidebarWidth: loadInitialSidebarWidth(),
+  selectedMediaFile: null,
+  chatDraft: "",
   settings: DEFAULT_SETTINGS,
   conversations: [],
   activeConversationId: null,
@@ -147,6 +197,29 @@ export const useAppStore = create<AppState>((set, get) => ({
   setSidebarOpen: (open) => set({ sidebarOpen: open }),
 
   toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
+
+  setSidebarWidth: (width) => {
+    const clamped = clampSidebarWidth(width);
+    persistSidebarWidth(clamped);
+    set({ sidebarWidth: clamped });
+  },
+
+  resetSidebarWidth: () => {
+    const clamped = clampSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
+    persistSidebarWidth(clamped);
+    set({ sidebarWidth: clamped });
+  },
+
+  setSelectedMediaFile: (file) => set({ selectedMediaFile: file }),
+
+  setChatDraft: (draft) => set({ chatDraft: draft }),
+
+  askAiAboutFile: (file) =>
+    set({
+      view: "chat",
+      chatDraft: `Regarding \`${file.relativePath}\`: `,
+      error: null,
+    }),
 
   saveSettings: async (next) => {
     const normalized: AppSettings = {

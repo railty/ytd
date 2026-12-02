@@ -7,6 +7,7 @@ import type {
   DepSyncEvent,
   DepSyncSummary,
   StreamChunk,
+  WorkspaceListing,
 } from "./types";
 
 export const api = {
@@ -26,6 +27,20 @@ export const api = {
     return invoke<string>("open_workspace", {
       customPath: customPath ?? null,
     });
+  },
+
+  listWorkspaceEntries(relativePath?: string): Promise<WorkspaceListing> {
+    return invoke<WorkspaceListing>("list_workspace_entries", {
+      relativePath: relativePath ?? null,
+    });
+  },
+
+  revealWorkspaceEntry(relativePath: string): Promise<void> {
+    return invoke<void>("reveal_workspace_entry", { relativePath });
+  },
+
+  openWorkspaceEntry(relativePath: string): Promise<void> {
+    return invoke<void>("open_workspace_entry", { relativePath });
   },
 
   testConnection(testSettings: AppSettings): Promise<string> {

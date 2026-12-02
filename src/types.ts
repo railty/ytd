@@ -51,6 +51,22 @@ export interface AppSettings {
   dependencies: DependencySpec[];
 }
 
+export interface WorkspaceEntry {
+  name: string;
+  relativePath: string;
+  absolutePath: string;
+  isDir: boolean;
+  size: number;
+  modifiedAt: string | null;
+  mediaKind: "folder" | "video" | "audio" | "image" | "other";
+}
+
+export interface WorkspaceListing {
+  workspaceRoot: string;
+  relativePath: string;
+  entries: WorkspaceEntry[];
+}
+
 export interface Conversation {
   id: string;
   title: string;

@@ -1,6 +1,130 @@
+use chrono::{DateTime, Utc};
+use serde::Serialize;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use tauri::{AppHandle, Manager};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceEntry {
+    pub name: String,
+    pub relative_path: String,
+    pub absolute_path: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified_at: Option<String>,
+    pub media_kind: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceListing {
+    pub workspace_root: String,
+    pub relative_path: String,
+    pub entries: Vec<WorkspaceEntry>,
+}
+
+pub fn allow_workspace_asset_scope(app: &AppHandle, workspace_dir: &Path) {
+    let scope = app.asset_protocol_scope();
+    let _ = scope.allow_directory(workspace_dir, true);
+    if let Ok(canon) = fs::canonicalize(workspace_dir) {
+        let _ = scope.allow_directory(canon, true);
+    }
+}
+
+fn classify_media_kind(path: &Path, is_dir: bool) -> &'static str {
+    if is_dir {
+        return "folder";
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    match ext.as_str() {
+        "mp4" | "webm" | "mkv" | "mov" | "m4v" | "avi" | "ogv" | "ts" | "flv" | "wmv" => "video",
+        "mp3" | "wav" | "m4a" | "ogg" | "flac" | "aac" | "opus" | "wma" => "audio",
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" => "image",
+        _ => "other",
+    }
+}
+
+fn normalize_relative_path(path: &Path) -> String {
+    path.components()
+        .filter_map(|c| match c {
+            Component::Normal(part) => Some(part.to_string_lossy().to_string()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+pub fn list_directory_entries(
+    workspace_root: &Path,
+    relative_path: &str,
+) -> Result<WorkspaceListing, String> {
+    let target_dir = resolve_safe_path(workspace_root, relative_path)?;
+    if !target_dir.exists() {
+        return Err(format!("Directory does not exist: {}", target_dir.display()));
+    }
+    if !target_dir.is_dir() {
+        return Err(format!("Path is not a directory: {}", target_dir.display()));
+    }
+
+    let read_dir = fs::read_dir(&target_dir)
+        .map_err(|e| format!("Failed to read directory '{}': {e}", target_dir.display()))?;
+
+    let mut entries = Vec::new();
+    for item in read_dir.flatten() {
+        let path = item.path();
+        let name = item.file_name().to_string_lossy().to_string();
+        let metadata = match item.metadata() {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        let is_dir = metadata.is_dir();
+        let size = if is_dir { 0 } else { metadata.len() };
+        let modified_at = metadata
+            .modified()
+            .ok()
+            .map(|t| DateTime::<Utc>::from(t).to_rfc3339());
+
+        let rel = path
+            .strip_prefix(workspace_root)
+            .map(normalize_relative_path)
+            .unwrap_or_else(|_| name.clone());
+
+        let media_kind = classify_media_kind(&path, is_dir).to_string();
+
+        entries.push(WorkspaceEntry {
+            name,
+            relative_path: rel,
+            absolute_path: path.to_string_lossy().to_string(),
+            is_dir,
+            size,
+            modified_at,
+            media_kind,
+        });
+    }
+
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+
+    let normalized_rel = target_dir
+        .strip_prefix(workspace_root)
+        .map(normalize_relative_path)
+        .unwrap_or_default();
+
+    Ok(WorkspaceListing {
+        workspace_root: workspace_root.to_string_lossy().to_string(),
+        relative_path: normalized_rel,
+        entries,
+    })
+}
 
 pub fn default_workspace_dir(app: &AppHandle) -> Result<PathBuf, String> {
     if let Ok(doc_dir) = app.path().document_dir() {

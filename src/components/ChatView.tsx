@@ -219,7 +219,8 @@ function extractAllowlistPrefixes(
 }
 
 export function ChatView() {
-  const [input, setInput] = useState("");
+  const input = useAppStore((s) => s.chatDraft);
+  const setInput = useAppStore((s) => s.setChatDraft);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -245,6 +246,16 @@ export function ChatView() {
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  }, [input]);
+
+  useEffect(() => {
+    if (input.startsWith("Regarding `")) {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    }
   }, [input]);
 
   const handleSubmit = async (e?: React.FormEvent) => {
