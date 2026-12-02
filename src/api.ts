@@ -47,6 +47,10 @@ export const api = {
     return invoke<string>("test_connection", { testSettings });
   },
 
+  listModels(llmUrl: string, apiKey: string): Promise<string[]> {
+    return invoke<string[]>("list_models", { llmUrl, apiKey });
+  },
+
   getDependenciesStatus(): Promise<DependenciesStatus> {
     return invoke<DependenciesStatus>("get_dependencies_status");
   },
@@ -75,6 +79,16 @@ export const api = {
 
   getMessages(conversationId: string): Promise<ChatMessage[]> {
     return invoke<ChatMessage[]>("get_messages", { conversationId });
+  },
+
+  undoToMessage(
+    conversationId: string,
+    messageId: string,
+  ): Promise<ChatMessage[]> {
+    return invoke<ChatMessage[]>("undo_to_message", {
+      conversationId,
+      messageId,
+    });
   },
 
   sendMessage(

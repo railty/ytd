@@ -1,4 +1,6 @@
-import { MessageSquare, Plus, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, Copy, Hash, MessageSquare, Plus, Trash2 } from "lucide-react";
+import { api } from "../api";
 import { useAppStore } from "../store/useAppStore";
 import { ResizableSidebar } from "./ResizableSidebar";
 
@@ -24,6 +26,58 @@ export function Sidebar() {
   const selectConversation = useAppStore((s) => s.selectConversation);
   const createNewChat = useAppStore((s) => s.createNewChat);
   const deleteConversation = useAppStore((s) => s.deleteConversation);
+
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const markCopied = (key: string) => {
+    setCopiedKey(key);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedKey(null);
+      copyTimerRef.current = null;
+    }, 1500);
+  };
+
+  const handleCopyChatContent = async (convId: string) => {
+    try {
+      const msgs = await api.getMessages(convId);
+      const formatted = msgs
+        .map((m) => {
+          const roleLabel =
+            m.role === "user"
+              ? "User"
+              : m.role === "assistant"
+                ? "Assistant"
+                : m.role;
+          return `### ${roleLabel}\n\n${m.content}`;
+        })
+        .join("\n\n---\n\n");
+      await navigator.clipboard.writeText(formatted);
+      markCopied(`${convId}:content`);
+    } catch {
+      // Ignore clipboard / fetch errors
+    }
+  };
+
+  const handleCopyChatId = async (convId: string) => {
+    try {
+      await navigator.clipboard.writeText(convId);
+      markCopied(`${convId}:id`);
+    } catch {
+      // Ignore clipboard errors
+    }
+  };
 
   return (
     <ResizableSidebar>
@@ -54,13 +108,18 @@ export function Sidebar() {
           <ul className="space-y-1">
             {conversations.map((conv) => {
               const active = conv.id === activeConversationId;
+              const contentCopied = copiedKey === `${conv.id}:content`;
+              const idCopied = copiedKey === `${conv.id}:id`;
+              const hasCopied = contentCopied || idCopied;
               return (
                 <li key={conv.id} className="group relative">
                   <button
                     type="button"
                     disabled={isStreaming}
                     onClick={() => void selectConversation(conv.id)}
-                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 pr-8 text-left transition-colors ${
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                      hasCopied ? "pr-20" : "group-hover:pr-20 focus-within:pr-20"
+                    } ${
                       active
                         ? "bg-white text-zinc-900 shadow-xs ring-1 ring-zinc-200/80 dark:bg-zinc-800 dark:text-zinc-100 dark:ring-zinc-700/80"
                         : "text-zinc-600 hover:bg-zinc-200/60 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/60 dark:hover:text-zinc-200"
@@ -77,17 +136,68 @@ export function Sidebar() {
                     </div>
                   </button>
 
-                  <button
-                    type="button"
-                    title="Delete chat"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void deleteConversation(conv.id);
-                    }}
-                    className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded-md p-1 text-zinc-400 opacity-0 transition-all group-hover:opacity-100 hover:bg-red-500/15 hover:text-red-500 focus:opacity-100"
+                  <div
+                    className={`absolute top-1/2 right-1.5 flex -translate-y-1/2 items-center gap-0.5 transition-opacity ${
+                      hasCopied
+                        ? "opacity-100"
+                        : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
+                    }`}
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                    <button
+                      type="button"
+                      title={contentCopied ? "Copied chat content" : "Copy chat content"}
+                      aria-label="Copy chat content"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleCopyChatContent(conv.id);
+                      }}
+                      className={`rounded-md p-1 transition-colors ${
+                        contentCopied
+                          ? "text-emerald-500"
+                          : "text-zinc-400 hover:bg-zinc-300/60 hover:text-zinc-700 dark:hover:bg-zinc-700/70 dark:hover:text-zinc-200"
+                      }`}
+                    >
+                      {contentCopied ? (
+                        <Check className="h-3.5 w-3.5" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      title={idCopied ? "Copied chat ID" : "Copy chat ID"}
+                      aria-label="Copy chat ID"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleCopyChatId(conv.id);
+                      }}
+                      className={`rounded-md p-1 transition-colors ${
+                        idCopied
+                          ? "text-emerald-500"
+                          : "text-zinc-400 hover:bg-zinc-300/60 hover:text-zinc-700 dark:hover:bg-zinc-700/70 dark:hover:text-zinc-200"
+                      }`}
+                    >
+                      {idCopied ? (
+                        <Check className="h-3.5 w-3.5" />
+                      ) : (
+                        <Hash className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      title="Delete chat"
+                      aria-label="Delete chat"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void deleteConversation(conv.id);
+                      }}
+                      className="rounded-md p-1 text-zinc-400 transition-colors hover:bg-red-500/15 hover:text-red-500"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </li>
               );
             })}

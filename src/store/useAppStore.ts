@@ -122,6 +122,7 @@ interface AppState {
   selectConversation: (id: string) => Promise<void>;
   createNewChat: () => Promise<void>;
   deleteConversation: (id: string) => Promise<void>;
+  undoToMessage: (messageId: string, restoreText: string) => Promise<void>;
   sendMessage: (prompt: string) => Promise<void>;
   respondToApproval: (
     approved: boolean,
@@ -307,6 +308,25 @@ export const useAppStore = create<AppState>((set, get) => ({
       } else {
         set({ conversations: remaining });
       }
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  undoToMessage: async (messageId, restoreText) => {
+    const conversationId = get().activeConversationId;
+    if (!conversationId || get().isStreaming) return;
+    try {
+      const [remainingMessages, refreshedConversations] = await Promise.all([
+        api.undoToMessage(conversationId, messageId),
+        api.listConversations(),
+      ]);
+      set({
+        messages: remainingMessages,
+        conversations: refreshedConversations,
+        chatDraft: restoreText,
+        error: null,
+      });
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
     }

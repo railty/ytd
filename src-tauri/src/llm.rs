@@ -377,3 +377,75 @@ pub async fn test_llm_connection(settings: &AppSettings) -> Result<String, Strin
         ))
     }
 }
+
+pub async fn list_available_models(llm_url: &str, api_key: &str) -> Result<Vec<String>, String> {
+    let base_url = llm_url.trim().trim_end_matches('/');
+    if base_url.is_empty() {
+        return Err("LLM Base URL is empty. Please enter a URL first.".to_string());
+    }
+
+    let url = format!("{base_url}/models");
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
+
+    let mut req = client.get(&url).header("Accept", "application/json");
+    let trimmed_key = api_key.trim();
+    if !trimmed_key.is_empty() {
+        req = req.bearer_auth(trimmed_key);
+    }
+
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Failed to query {url}: {e}"))?;
+
+    let status = resp.status();
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("Failed to read response from {url}: {e}"))?;
+
+    if !status.is_success() {
+        let snippet: String = body.trim().chars().take(200).collect();
+        if snippet.is_empty() {
+            return Err(format!("API returned HTTP {status} from {url}."));
+        }
+        return Err(format!("API returned HTTP {status}: {snippet}"));
+    }
+
+    let json: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|e| format!("Invalid JSON response from {url}: {e}"))?;
+
+    let mut models: Vec<String> = Vec::new();
+    let items = json
+        .get("data")
+        .and_then(|v| v.as_array())
+        .or_else(|| json.get("models").and_then(|v| v.as_array()))
+        .or_else(|| json.as_array());
+
+    if let Some(arr) = items {
+        for item in arr {
+            let id = item
+                .as_str()
+                .or_else(|| item.get("id").and_then(|v| v.as_str()))
+                .or_else(|| item.get("name").and_then(|v| v.as_str()));
+            if let Some(id_str) = id {
+                let cleaned = id_str.trim();
+                if !cleaned.is_empty() {
+                    models.push(cleaned.to_string());
+                }
+            }
+        }
+    }
+
+    models.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+    models.dedup();
+
+    if models.is_empty() {
+        return Err(format!("No models were returned by {url}."));
+    }
+
+    Ok(models)
+}

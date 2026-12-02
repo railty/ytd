@@ -193,26 +193,8 @@ export function Header() {
         </button>
       </div>
 
-      {/* Right: Model badge + quick theme toggle */}
+      {/* Right: Quick theme toggle */}
       <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={() => setView("settings")}
-          title="Configure LLM settings"
-          className="hidden items-center gap-1.5 rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1 text-xs font-medium text-zinc-600 transition-colors hover:border-indigo-400 hover:text-indigo-600 sm:flex dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-indigo-500/60 dark:hover:text-indigo-300"
-        >
-          <span
-            className={`h-1.5 w-1.5 rounded-full ${
-              settings.llmUrl && settings.modelName
-                ? "bg-emerald-500"
-                : "bg-amber-500"
-            }`}
-          />
-          <span className="max-w-[200px] truncate">
-            {settings.modelName || "No model set"}
-          </span>
-        </button>
-
         <button
           type="button"
           onClick={() => void toggleTheme()}

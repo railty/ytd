@@ -14,6 +14,7 @@ import {
   Sparkles,
   Square,
   Terminal,
+  Undo2,
   User,
   Wrench,
   X,
@@ -232,6 +233,7 @@ export function ChatView() {
   const error = useAppStore((s) => s.error);
   const settings = useAppStore((s) => s.settings);
   const sendMessage = useAppStore((s) => s.sendMessage);
+  const undoToMessage = useAppStore((s) => s.undoToMessage);
   const respondToApproval = useAppStore((s) => s.respondToApproval);
   const stopGeneration = useAppStore((s) => s.stopGeneration);
   const clearError = useAppStore((s) => s.clearError);
@@ -264,6 +266,17 @@ export function ChatView() {
     if (!trimmed || isStreaming) return;
     setInput("");
     await sendMessage(trimmed);
+  };
+
+  const handleUndoToMessage = async (messageId: string, content: string) => {
+    await undoToMessage(messageId, content);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -327,7 +340,7 @@ export function ChatView() {
                 return (
                   <div
                     key={msg.id}
-                    className={`flex gap-3.5 ${isUser ? "justify-end" : "justify-start"}`}
+                    className={`group/msg flex gap-3.5 ${isUser ? "justify-end" : "justify-start"}`}
                   >
                     {!isUser && (
                       <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-600/10 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400">
@@ -335,26 +348,37 @@ export function ChatView() {
                       </div>
                     )}
 
-                    <div
-                      className={`group max-w-[85%] ${
-                        isUser
-                          ? "rounded-2xl rounded-tr-sm bg-indigo-600 px-4 py-2.5 text-white shadow-xs"
-                          : "min-w-0 flex-1 rounded-2xl rounded-tl-sm border border-zinc-200/80 bg-zinc-50/80 px-4 py-3 text-zinc-900 dark:border-zinc-800/80 dark:bg-zinc-900/70 dark:text-zinc-100"
-                      }`}
-                    >
-                      {isUser ? (
-                        <div className="text-[0.9375rem] leading-relaxed whitespace-pre-wrap">
-                          {msg.content}
-                        </div>
-                      ) : (
-                        <>
-                          <MarkdownRenderer content={msg.content} />
-                          <div className="mt-2 flex justify-end opacity-0 transition-opacity group-hover:opacity-100">
-                            <CopyMessageButton text={msg.content} />
+                    {isUser ? (
+                      <div className="flex max-w-[85%] flex-col items-end">
+                        <div className="rounded-2xl rounded-tr-sm bg-indigo-600 px-4 py-2.5 text-white shadow-xs">
+                          <div className="text-[0.9375rem] leading-relaxed whitespace-pre-wrap">
+                            {msg.content}
                           </div>
-                        </>
-                      )}
-                    </div>
+                        </div>
+                        {!isStreaming && (
+                          <div className="mt-1 flex justify-end opacity-0 transition-opacity group-hover/msg:opacity-100 focus-within:opacity-100">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleUndoToMessage(msg.id, msg.content)
+                              }
+                              title="Undo to this point"
+                              className="flex items-center gap-1 rounded-md px-2 py-0.5 text-xs text-zinc-400 transition-colors hover:bg-zinc-200/70 hover:text-zinc-700 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                            >
+                              <Undo2 className="h-3.5 w-3.5" />
+                              <span>Undo to this point</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="group min-w-0 max-w-[85%] flex-1 rounded-2xl rounded-tl-sm border border-zinc-200/80 bg-zinc-50/80 px-4 py-3 text-zinc-900 dark:border-zinc-800/80 dark:bg-zinc-900/70 dark:text-zinc-100">
+                        <MarkdownRenderer content={msg.content} />
+                        <div className="mt-2 flex justify-end opacity-0 transition-opacity group-hover:opacity-100">
+                          <CopyMessageButton text={msg.content} />
+                        </div>
+                      </div>
+                    )}
 
                     {isUser && (
                       <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">

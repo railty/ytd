@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   ArrowLeft,
+  Check,
   CheckCircle2,
+  ChevronDown,
   Download,
   Eye,
   EyeOff,
@@ -12,6 +14,7 @@ import {
   Moon,
   RefreshCw,
   Save,
+  Search,
   ShieldCheck,
   Sun,
   XCircle,
@@ -88,11 +91,44 @@ export function SettingsView() {
     ok: boolean;
     message: string;
   } | null>(null);
+  const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [queryingModels, setQueryingModels] = useState(false);
+  const [modelQueryNotice, setModelQueryNotice] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
+  const [modelFilterActive, setModelFilterActive] = useState(false);
+  const modelComboRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setForm(settings);
     setAllowlistText(settings.powershellAllowlist.join("\n"));
   }, [settings]);
+
+  useEffect(() => {
+    function handleClickOutside(e: MouseEvent) {
+      if (
+        modelComboRef.current &&
+        !modelComboRef.current.contains(e.target as Node)
+      ) {
+        setModelDropdownOpen(false);
+        setModelFilterActive(false);
+      }
+    }
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setModelDropdownOpen(false);
+        setModelFilterActive(false);
+      }
+    }
+    document.addEventListener("mousedown", handleClickOutside);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, []);
 
   useEffect(() => {
     void api
@@ -233,10 +269,45 @@ export function SettingsView() {
     }
   };
 
+  const handleQueryModels = async () => {
+    setQueryingModels(true);
+    setModelQueryNotice(null);
+    try {
+      const models = await api.listModels(
+        form.llmUrl.trim(),
+        form.apiKey.trim(),
+      );
+      setAvailableModels(models);
+      setModelQueryNotice({
+        ok: true,
+        message: `Found ${models.length} model${models.length === 1 ? "" : "s"}.`,
+      });
+      if (!form.modelName.trim() && models.length > 0) {
+        setForm((prev) => ({ ...prev, modelName: models[0] }));
+      }
+      setModelFilterActive(false);
+      setModelDropdownOpen(true);
+    } catch (err) {
+      setModelQueryNotice({
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setQueryingModels(false);
+    }
+  };
+
+  const filteredModels =
+    modelFilterActive && form.modelName.trim()
+      ? availableModels.filter((m) =>
+          m.toLowerCase().includes(form.modelName.trim().toLowerCase()),
+        )
+      : availableModels;
+
   return (
-    <div className="flex-1 overflow-y-auto bg-white px-4 py-6 dark:bg-zinc-950">
-      <div className="mx-auto max-w-2xl">
-        <div className="mb-6 flex items-center justify-between">
+    <div className="flex min-h-0 flex-1 flex-col bg-white dark:bg-zinc-950">
+      <div className="shrink-0 border-b border-zinc-200/70 bg-white/90 px-4 py-3 backdrop-blur-md dark:border-zinc-800/70 dark:bg-zinc-950/90">
+        <div className="mx-auto flex max-w-2xl items-center">
           <button
             type="button"
             onClick={() => setView("chat")}
@@ -245,10 +316,11 @@ export function SettingsView() {
             <ArrowLeft className="h-4 w-4" />
             Back to Chat
           </button>
-          <span className="text-xs text-zinc-400 dark:text-zinc-500">
-            Stored locally in app config
-          </span>
         </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto px-4 py-6">
+        <div className="mx-auto max-w-2xl">
 
         <div className="rounded-2xl border border-zinc-200 bg-zinc-50/70 p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/60">
           <h2 className="text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
@@ -279,6 +351,9 @@ export function SettingsView() {
                       modelName: preset.model,
                     }));
                     setTestResult(null);
+                    setAvailableModels([]);
+                    setModelQueryNotice(null);
+                    setModelDropdownOpen(false);
                   }}
                   className="rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:border-indigo-400 hover:text-indigo-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:border-indigo-500 dark:hover:text-indigo-300"
                 >
@@ -348,17 +423,127 @@ export function SettingsView() {
               >
                 Model Name
               </label>
-              <input
-                id="model-name"
-                type="text"
-                required
-                value={form.modelName}
-                onChange={(e) =>
-                  setForm({ ...form, modelName: e.target.value })
-                }
-                placeholder="gpt-4o-mini"
-                className="mt-1.5 w-full rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm text-zinc-900 placeholder-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder-zinc-500"
-              />
+              <div className="mt-1.5 flex items-center gap-2">
+                <div className="relative min-w-0 flex-1" ref={modelComboRef}>
+                  <input
+                    id="model-name"
+                    type="text"
+                    required
+                    role="combobox"
+                    aria-expanded={modelDropdownOpen}
+                    aria-autocomplete="list"
+                    autoComplete="off"
+                    value={form.modelName}
+                    onFocus={() => {
+                      if (availableModels.length > 0) {
+                        setModelDropdownOpen(true);
+                      }
+                    }}
+                    onChange={(e) => {
+                      setForm({ ...form, modelName: e.target.value });
+                      if (availableModels.length > 0) {
+                        setModelFilterActive(true);
+                        setModelDropdownOpen(true);
+                      }
+                    }}
+                    placeholder="gpt-4o-mini"
+                    className="w-full rounded-xl border border-zinc-300 bg-white py-2.5 pr-9 pl-3.5 text-sm text-zinc-900 placeholder-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder-zinc-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={availableModels.length === 0}
+                    onClick={() => {
+                      setModelFilterActive(false);
+                      setModelDropdownOpen((open) => !open);
+                    }}
+                    aria-label="Toggle available models list"
+                    title={
+                      availableModels.length > 0
+                        ? "Show available models"
+                        : "Click Query to load available models"
+                    }
+                    className="absolute top-1/2 right-2 -translate-y-1/2 rounded-md p-1 text-zinc-400 transition-colors hover:text-zinc-700 disabled:opacity-35 dark:hover:text-zinc-200"
+                  >
+                    <ChevronDown
+                      className={`h-4 w-4 transition-transform ${
+                        modelDropdownOpen ? "rotate-180" : ""
+                      }`}
+                    />
+                  </button>
+
+                  {modelDropdownOpen && availableModels.length > 0 && (
+                    <div
+                      role="listbox"
+                      className="absolute right-0 left-0 z-20 mt-1.5 max-h-60 overflow-y-auto rounded-xl border border-zinc-200 bg-white p-1 shadow-xl ring-1 ring-black/5 dark:border-zinc-700 dark:bg-zinc-900"
+                    >
+                      {filteredModels.length === 0 ? (
+                        <div className="px-3 py-2 text-xs text-zinc-400 dark:text-zinc-500">
+                          No matching models (custom value will be used)
+                        </div>
+                      ) : (
+                        filteredModels.map((modelId) => {
+                          const selected = form.modelName === modelId;
+                          return (
+                            <button
+                              key={modelId}
+                              type="button"
+                              role="option"
+                              aria-selected={selected}
+                              onClick={() => {
+                                setForm((prev) => ({
+                                  ...prev,
+                                  modelName: modelId,
+                                }));
+                                setModelDropdownOpen(false);
+                                setModelFilterActive(false);
+                              }}
+                              className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-left text-sm transition-colors ${
+                                selected
+                                  ? "bg-indigo-50 font-medium text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
+                                  : "text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                              }`}
+                            >
+                              <span className="truncate font-mono text-xs">
+                                {modelId}
+                              </span>
+                              {selected && (
+                                <Check className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                              )}
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={queryingModels || !form.llmUrl.trim()}
+                  onClick={() => void handleQueryModels()}
+                  title="Query available models from the LLM API"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                >
+                  {queryingModels ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Search className="h-4 w-4" />
+                  )}
+                  {queryingModels ? "Querying…" : "Query"}
+                </button>
+              </div>
+
+              {modelQueryNotice && (
+                <p
+                  className={`mt-1.5 text-xs ${
+                    modelQueryNotice.ok
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : "text-red-600 dark:text-red-400"
+                  }`}
+                >
+                  {modelQueryNotice.message}
+                </p>
+              )}
             </div>
 
             {/* Optional Custom Instructions */}
@@ -770,6 +955,7 @@ export function SettingsView() {
               <span className="break-words">{updateError}</span>
             </div>
           )}
+        </div>
         </div>
       </div>
     </div>

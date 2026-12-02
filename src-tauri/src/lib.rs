@@ -94,6 +94,11 @@ async fn test_connection(test_settings: AppSettings) -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn list_models(llm_url: String, api_key: String) -> Result<Vec<String>, String> {
+    llm::list_available_models(&llm_url, &api_key).await
+}
+
+#[tauri::command]
 fn get_dependencies_status(app: AppHandle) -> Result<DependenciesStatus, String> {
     deps::get_status(&app)
 }
@@ -133,6 +138,15 @@ fn get_messages(
     conversation_id: String,
 ) -> Result<Vec<ChatMessage>, String> {
     db.get_messages(&conversation_id)
+}
+
+#[tauri::command]
+fn undo_to_message(
+    db: State<'_, Database>,
+    conversation_id: String,
+    message_id: String,
+) -> Result<Vec<ChatMessage>, String> {
+    db.delete_messages_from(&conversation_id, &message_id)
 }
 
 #[tauri::command]
@@ -301,12 +315,14 @@ pub fn run() {
             reveal_workspace_entry,
             open_workspace_entry,
             test_connection,
+            list_models,
             get_dependencies_status,
             sync_dependencies,
             list_conversations,
             create_conversation,
             delete_conversation,
             get_messages,
+            undo_to_message,
             send_message,
             respond_tool_approval,
             get_session_powershell_approved,

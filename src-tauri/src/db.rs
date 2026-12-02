@@ -204,4 +204,78 @@ impl Database {
 
         Ok(msg)
     }
+
+    pub fn delete_messages_from(
+        &self,
+        conversation_id: &str,
+        message_id: &str,
+    ) -> Result<Vec<ChatMessage>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+
+        let (target_created_at, target_rowid): (String, i64) = conn
+            .query_row(
+                "SELECT created_at, rowid FROM messages WHERE id = ?1 AND conversation_id = ?2",
+                params![message_id, conversation_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|e| format!("Target message not found: {e}"))?;
+
+        conn.execute(
+            "DELETE FROM messages
+             WHERE conversation_id = ?1
+               AND (created_at > ?2 OR (created_at = ?2 AND rowid >= ?3))",
+            params![conversation_id, target_created_at, target_rowid],
+        )
+        .map_err(|e| format!("Failed to delete messages: {e}"))?;
+
+        let remaining_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE conversation_id = ?1",
+                params![conversation_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("Failed to count remaining messages: {e}"))?;
+
+        let now = Utc::now().to_rfc3339();
+        if remaining_count == 0 {
+            conn.execute(
+                "UPDATE conversations SET title = ?1, updated_at = ?2 WHERE id = ?3",
+                params!["New Chat", now, conversation_id],
+            )
+            .map_err(|e| format!("Failed to reset conversation title: {e}"))?;
+        } else {
+            conn.execute(
+                "UPDATE conversations SET updated_at = ?1 WHERE id = ?2",
+                params![now, conversation_id],
+            )
+            .map_err(|e| format!("Failed to update conversation timestamp: {e}"))?;
+        }
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, conversation_id, role, content, created_at
+                 FROM messages
+                 WHERE conversation_id = ?1
+                 ORDER BY created_at ASC",
+            )
+            .map_err(|e| format!("Query prepare error: {e}"))?;
+
+        let rows = stmt
+            .query_map(params![conversation_id], |row| {
+                Ok(ChatMessage {
+                    id: row.get(0)?,
+                    conversation_id: row.get(1)?,
+                    role: row.get(2)?,
+                    content: row.get(3)?,
+                    created_at: row.get(4)?,
+                })
+            })
+            .map_err(|e| format!("Query execution error: {e}"))?;
+
+        let mut list = Vec::new();
+        for row in rows {
+            list.push(row.map_err(|e| format!("Row read error: {e}"))?);
+        }
+        Ok(list)
+    }
 }
