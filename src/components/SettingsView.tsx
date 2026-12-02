@@ -1,0 +1,540 @@
+import { useEffect, useState } from "react";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  FolderOpen,
+  FolderSearch,
+  Loader2,
+  Moon,
+  Save,
+  ShieldCheck,
+  Sun,
+  XCircle,
+  Zap,
+} from "lucide-react";
+import { api } from "../api";
+import { useAppStore } from "../store/useAppStore";
+import type { AppSettings, PowerShellApprovalMode } from "../types";
+
+const ENDPOINT_PRESETS = [
+  {
+    label: "OpenAI",
+    url: "https://api.openai.com/v1",
+    model: "gpt-4o-mini",
+  },
+  {
+    label: "Ollama (Local)",
+    url: "http://localhost:11434/v1",
+    model: "llama3.2",
+  },
+  {
+    label: "LM Studio (Local)",
+    url: "http://localhost:1234/v1",
+    model: "local-model",
+  },
+  {
+    label: "OpenRouter",
+    url: "https://openrouter.ai/api/v1",
+    model: "openai/gpt-4o-mini",
+  },
+];
+
+export function SettingsView() {
+  const settings = useAppStore((s) => s.settings);
+  const saveSettings = useAppStore((s) => s.saveSettings);
+  const setView = useAppStore((s) => s.setView);
+  const sessionPowershellApproved = useAppStore(
+    (s) => s.sessionPowershellApproved,
+  );
+  const revokeSessionPowershellApproval = useAppStore(
+    (s) => s.revokeSessionPowershellApproval,
+  );
+
+  const [form, setForm] = useState<AppSettings>(settings);
+  const [allowlistText, setAllowlistText] = useState(
+    settings.powershellAllowlist.join("\n"),
+  );
+  const [showKey, setShowKey] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [savedNotice, setSavedNotice] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setForm(settings);
+    setAllowlistText(settings.powershellAllowlist.join("\n"));
+  }, [settings]);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setSavedNotice(false);
+    try {
+      const parsedAllowlist = allowlistText
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0);
+      await saveSettings({
+        ...form,
+        llmUrl: form.llmUrl.trim(),
+        apiKey: form.apiKey.trim(),
+        modelName: form.modelName.trim(),
+        workspacePath: form.workspacePath.trim(),
+        powershellAllowlist: parsedAllowlist,
+      });
+      setSavedNotice(true);
+      setTimeout(() => setSavedNotice(false), 2500);
+    } catch (err) {
+      setTestResult({
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleBrowseWorkspace = async () => {
+    try {
+      const selected = await openDialog({
+        directory: true,
+        multiple: false,
+        defaultPath: form.workspacePath || undefined,
+        title: "Choose YTD AI Workspace Folder",
+      });
+      if (typeof selected === "string" && selected.trim()) {
+        setForm((prev) => ({ ...prev, workspacePath: selected }));
+      }
+    } catch (err) {
+      setTestResult({
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handleOpenWorkspace = async () => {
+    try {
+      const opened = await api.openWorkspace(form.workspacePath);
+      if (!form.workspacePath.trim()) {
+        setForm((prev) => ({ ...prev, workspacePath: opened }));
+      }
+    } catch (err) {
+      setTestResult({
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handleTest = async () => {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const msg = await api.testConnection({
+        ...form,
+        llmUrl: form.llmUrl.trim(),
+        apiKey: form.apiKey.trim(),
+        modelName: form.modelName.trim(),
+      });
+      setTestResult({ ok: true, message: msg });
+    } catch (err) {
+      setTestResult({
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  return (
+    <div className="flex-1 overflow-y-auto bg-white px-4 py-6 dark:bg-zinc-950">
+      <div className="mx-auto max-w-2xl">
+        <div className="mb-6 flex items-center justify-between">
+          <button
+            type="button"
+            onClick={() => setView("chat")}
+            className="inline-flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Back to Chat
+          </button>
+          <span className="text-xs text-zinc-400 dark:text-zinc-500">
+            Stored locally in app config
+          </span>
+        </div>
+
+        <div className="rounded-2xl border border-zinc-200 bg-zinc-50/70 p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/60">
+          <h2 className="text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
+            LLM Settings
+          </h2>
+          <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
+            Configure any OpenAI-compatible endpoint powered by{" "}
+            <span className="font-mono text-zinc-700 dark:text-zinc-300">
+              rig-core
+            </span>
+            .
+          </p>
+
+          {/* Quick presets */}
+          <div className="mt-5">
+            <div className="mb-2 text-xs font-medium text-zinc-500 dark:text-zinc-400">
+              Quick Presets
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {ENDPOINT_PRESETS.map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => {
+                    setForm((prev) => ({
+                      ...prev,
+                      llmUrl: preset.url,
+                      modelName: preset.model,
+                    }));
+                    setTestResult(null);
+                  }}
+                  className="rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:border-indigo-400 hover:text-indigo-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:border-indigo-500 dark:hover:text-indigo-300"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <form onSubmit={(e) => void handleSave(e)} className="mt-6 space-y-5">
+            {/* LLM URL */}
+            <div>
+              <label
+                htmlFor="llm-url"
+                className="block text-sm font-medium text-zinc-700 dark:text-zinc-200"
+              >
+                LLM Base URL
+              </label>
+              <input
+                id="llm-url"
+                type="url"
+                required
+                value={form.llmUrl}
+                onChange={(e) => setForm({ ...form, llmUrl: e.target.value })}
+                placeholder="https://api.openai.com/v1"
+                className="mt-1.5 w-full rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm text-zinc-900 placeholder-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder-zinc-500"
+              />
+            </div>
+
+            {/* API Key */}
+            <div>
+              <label
+                htmlFor="api-key"
+                className="block text-sm font-medium text-zinc-700 dark:text-zinc-200"
+              >
+                API Key
+              </label>
+              <div className="relative mt-1.5">
+                <input
+                  id="api-key"
+                  type={showKey ? "text" : "password"}
+                  value={form.apiKey}
+                  onChange={(e) => setForm({ ...form, apiKey: e.target.value })}
+                  placeholder="sk-... (optional for local Ollama / LM Studio)"
+                  className="w-full rounded-xl border border-zinc-300 bg-white py-2.5 pr-10 pl-3.5 text-sm text-zinc-900 placeholder-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder-zinc-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowKey((s) => !s)}
+                  aria-label={showKey ? "Hide API key" : "Show API key"}
+                  className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-md p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                >
+                  {showKey ? (
+                    <EyeOff className="h-4 w-4" />
+                  ) : (
+                    <Eye className="h-4 w-4" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Model Name */}
+            <div>
+              <label
+                htmlFor="model-name"
+                className="block text-sm font-medium text-zinc-700 dark:text-zinc-200"
+              >
+                Model Name
+              </label>
+              <input
+                id="model-name"
+                type="text"
+                required
+                value={form.modelName}
+                onChange={(e) =>
+                  setForm({ ...form, modelName: e.target.value })
+                }
+                placeholder="gpt-4o-mini"
+                className="mt-1.5 w-full rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm text-zinc-900 placeholder-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder-zinc-500"
+              />
+            </div>
+
+            {/* Optional System Prompt */}
+            <div>
+              <label
+                htmlFor="system-prompt"
+                className="block text-sm font-medium text-zinc-700 dark:text-zinc-200"
+              >
+                System Prompt{" "}
+                <span className="font-normal text-zinc-400">(optional)</span>
+              </label>
+              <textarea
+                id="system-prompt"
+                rows={3}
+                value={form.systemPrompt}
+                onChange={(e) =>
+                  setForm({ ...form, systemPrompt: e.target.value })
+                }
+                placeholder="You are a helpful AI assistant."
+                className="mt-1.5 w-full resize-y rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm text-zinc-900 placeholder-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder-zinc-500"
+              />
+            </div>
+
+            {/* Workspace Folder */}
+            <div>
+              <label
+                htmlFor="workspace-path"
+                className="block text-sm font-medium text-zinc-700 dark:text-zinc-200"
+              >
+                Workspace Folder
+              </label>
+              <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                Where the agent downloads and works on files (defaults to Documents\YTD AI).
+              </p>
+              <div className="mt-1.5 flex flex-wrap gap-2">
+                <input
+                  id="workspace-path"
+                  type="text"
+                  value={form.workspacePath}
+                  onChange={(e) =>
+                    setForm({ ...form, workspacePath: e.target.value })
+                  }
+                  placeholder="Documents\YTD AI"
+                  className="min-w-0 flex-1 rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm text-zinc-900 placeholder-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder-zinc-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleBrowseWorkspace()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                >
+                  <FolderSearch className="h-4 w-4" />
+                  Browse…
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleOpenWorkspace()}
+                  title="Open workspace folder in File Explorer"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                >
+                  <FolderOpen className="h-4 w-4" />
+                  Open
+                </button>
+              </div>
+            </div>
+
+            {/* PowerShell Approval Policy */}
+            <div className="rounded-xl border border-zinc-200 bg-white/70 p-4 dark:border-zinc-800 dark:bg-zinc-950/50">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <span className="flex items-center gap-1.5 text-sm font-medium text-zinc-700 dark:text-zinc-200">
+                    <ShieldCheck className="h-4 w-4 text-indigo-500" />
+                    PowerShell Command Approval
+                  </span>
+                  <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                    Saved in settings.json. Session approvals reset when YTD AI
+                    closes.
+                  </p>
+                </div>
+              </div>
+
+              {sessionPowershellApproved && (
+                <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs text-indigo-700 dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-300">
+                  <span>
+                    &ldquo;Allow for This Session&rdquo; is currently active.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void revokeSessionPowershellApproval()}
+                    className="rounded-md bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-500"
+                  >
+                    Revoke
+                  </button>
+                </div>
+              )}
+
+              <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {(
+                  [
+                    {
+                      id: "ask",
+                      label: "Always Ask",
+                      desc: "Prompt on every command",
+                    },
+                    {
+                      id: "allowlist",
+                      label: "Safe Allowlist",
+                      desc: "Auto-run listed commands",
+                    },
+                    {
+                      id: "always_allow",
+                      label: "Always Allow",
+                      desc: "Never prompt in workspace",
+                    },
+                  ] as {
+                    id: PowerShellApprovalMode;
+                    label: string;
+                    desc: string;
+                  }[]
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() =>
+                      setForm({ ...form, powershellApprovalMode: opt.id })
+                    }
+                    className={`rounded-xl border px-3 py-2 text-left transition-colors ${
+                      form.powershellApprovalMode === opt.id
+                        ? "border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
+                        : "border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                    }`}
+                  >
+                    <div className="text-xs font-semibold">{opt.label}</div>
+                    <div className="mt-0.5 text-[11px] opacity-75">
+                      {opt.desc}
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              {form.powershellApprovalMode === "allowlist" && (
+                <div className="mt-3">
+                  <label
+                    htmlFor="ps-allowlist"
+                    className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
+                  >
+                    Safe Command Prefixes (one per line)
+                  </label>
+                  <textarea
+                    id="ps-allowlist"
+                    rows={4}
+                    value={allowlistText}
+                    onChange={(e) => setAllowlistText(e.target.value)}
+                    placeholder={"Get-ChildItem\ndir\ngit status"}
+                    className="mt-1 w-full resize-y rounded-xl border border-zinc-300 bg-white px-3 py-2 font-mono text-xs text-zinc-900 placeholder-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                  <p className="mt-1 text-[11px] text-zinc-400 dark:text-zinc-500">
+                    Commands containing chaining or redirection (<code>;</code>,{" "}
+                    <code>|</code>, <code>&amp;</code>, <code>&gt;</code>,{" "}
+                    <code>$(</code>) always prompt for approval.
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {/* Theme */}
+            <div>
+              <span className="block text-sm font-medium text-zinc-700 dark:text-zinc-200">
+                Theme
+              </span>
+              <div className="mt-1.5 grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setForm({ ...form, theme: "dark" })}
+                  className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2 text-sm font-medium transition-colors ${
+                    form.theme === "dark"
+                      ? "border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
+                      : "border-zinc-300 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400"
+                  }`}
+                >
+                  <Moon className="h-4 w-4" />
+                  Dark
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setForm({ ...form, theme: "light" })}
+                  className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2 text-sm font-medium transition-colors ${
+                    form.theme === "light"
+                      ? "border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
+                      : "border-zinc-300 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400"
+                  }`}
+                >
+                  <Sun className="h-4 w-4" />
+                  Light
+                </button>
+              </div>
+            </div>
+
+            {/* Test connection result */}
+            {testResult && (
+              <div
+                className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm ${
+                  testResult.ok
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+                    : "border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
+                }`}
+              >
+                {testResult.ok ? (
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                ) : (
+                  <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                )}
+                <span className="break-words">{testResult.message}</span>
+              </div>
+            )}
+
+            {/* Action buttons */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+              <button
+                type="button"
+                disabled={testing || !form.llmUrl.trim() || !form.modelName.trim()}
+                onClick={() => void handleTest()}
+                className="inline-flex items-center gap-2 rounded-xl border border-zinc-300 bg-white px-4 py-2.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+              >
+                {testing ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Zap className="h-4 w-4 text-amber-500" />
+                )}
+                Test Connection
+              </button>
+
+              <div className="flex items-center gap-3">
+                {savedNotice && (
+                  <span className="flex items-center gap-1 text-sm font-medium text-emerald-600 dark:text-emerald-400">
+                    <CheckCircle2 className="h-4 w-4" />
+                    Saved
+                  </span>
+                )}
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white shadow-xs transition-colors hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  {saving ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Save className="h-4 w-4" />
+                  )}
+                  Save Settings
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+}

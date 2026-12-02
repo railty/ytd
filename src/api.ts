@@ -1,0 +1,87 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+import type {
+  AppSettings,
+  ChatMessage,
+  Conversation,
+  StreamChunk,
+} from "./types";
+
+export const api = {
+  getSettings(): Promise<AppSettings> {
+    return invoke<AppSettings>("get_settings");
+  },
+
+  saveSettings(newSettings: AppSettings): Promise<void> {
+    return invoke<void>("save_settings", { newSettings });
+  },
+
+  getDefaultWorkspace(): Promise<string> {
+    return invoke<string>("get_default_workspace");
+  },
+
+  openWorkspace(customPath?: string): Promise<string> {
+    return invoke<string>("open_workspace", {
+      customPath: customPath ?? null,
+    });
+  },
+
+  testConnection(testSettings: AppSettings): Promise<string> {
+    return invoke<string>("test_connection", { testSettings });
+  },
+
+  listConversations(): Promise<Conversation[]> {
+    return invoke<Conversation[]>("list_conversations");
+  },
+
+  createConversation(title?: string): Promise<Conversation> {
+    return invoke<Conversation>("create_conversation", {
+      title: title ?? null,
+    });
+  },
+
+  deleteConversation(conversationId: string): Promise<void> {
+    return invoke<void>("delete_conversation", { conversationId });
+  },
+
+  getMessages(conversationId: string): Promise<ChatMessage[]> {
+    return invoke<ChatMessage[]>("get_messages", { conversationId });
+  },
+
+  sendMessage(
+    conversationId: string,
+    prompt: string,
+    onChunk: (chunk: StreamChunk) => void,
+  ): Promise<ChatMessage> {
+    const channel = new Channel<StreamChunk>();
+    channel.onmessage = onChunk;
+    return invoke<ChatMessage>("send_message", {
+      conversationId,
+      prompt,
+      onEvent: channel,
+    });
+  },
+
+  respondToolApproval(
+    id: string,
+    approved: boolean,
+    allowSession = false,
+  ): Promise<boolean> {
+    return invoke<boolean>("respond_tool_approval", {
+      id,
+      approved,
+      allowSession,
+    });
+  },
+
+  getSessionPowershellApproved(): Promise<boolean> {
+    return invoke<boolean>("get_session_powershell_approved");
+  },
+
+  setSessionPowershellApproved(allowed: boolean): Promise<void> {
+    return invoke<void>("set_session_powershell_approved", { allowed });
+  },
+
+  stopGeneration(): Promise<boolean> {
+    return invoke<boolean>("stop_generation");
+  },
+};

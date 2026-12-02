@@ -1,0 +1,419 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  AlertCircle,
+  Bot,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Loader2,
+  Send,
+  Settings,
+  ShieldAlert,
+  Sparkles,
+  Square,
+  Terminal,
+  User,
+  Wrench,
+  X,
+  XCircle,
+} from "lucide-react";
+import { useAppStore } from "../store/useAppStore";
+import type { ToolActivity } from "../types";
+import { MarkdownRenderer } from "./MarkdownRenderer";
+
+function ToolActivityCard({ item }: { item: ToolActivity }) {
+  const [expanded, setExpanded] = useState(false);
+
+  return (
+    <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white/80 text-xs dark:border-zinc-800 dark:bg-zinc-950/70">
+      <button
+        type="button"
+        onClick={() => setExpanded((e) => !e)}
+        className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-zinc-100/70 dark:hover:bg-zinc-800/60"
+      >
+        {expanded ? (
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+        )}
+        {item.name === "run_powershell" ? (
+          <Terminal className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+        ) : (
+          <Wrench className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+        )}
+        <span className="font-mono font-medium text-zinc-800 dark:text-zinc-200">
+          {item.name}
+        </span>
+        <span className="ml-auto flex items-center gap-1">
+          {item.status === "running" && (
+            <>
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-500" />
+              <span className="text-zinc-500 dark:text-zinc-400">Running…</span>
+            </>
+          )}
+          {item.status === "waiting_approval" && (
+            <>
+              <ShieldAlert className="h-3.5 w-3.5 text-amber-500" />
+              <span className="text-amber-600 dark:text-amber-400">
+                Awaiting approval
+              </span>
+            </>
+          )}
+          {item.status === "done" && (
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+          )}
+          {item.status === "error" && (
+            <XCircle className="h-3.5 w-3.5 text-red-500" />
+          )}
+        </span>
+      </button>
+
+      {expanded && (
+        <div className="space-y-2 border-t border-zinc-200 bg-zinc-50/80 px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-900/70">
+          <div>
+            <div className="mb-1 text-[10px] font-semibold tracking-wider text-zinc-400 uppercase">
+              Arguments
+            </div>
+            <pre className="max-h-36 overflow-auto rounded-lg bg-zinc-900 p-2 font-mono text-[11px] text-zinc-200">
+              {item.arguments}
+            </pre>
+          </div>
+          {item.output !== undefined && (
+            <div>
+              <div className="mb-1 text-[10px] font-semibold tracking-wider text-zinc-400 uppercase">
+                Output
+              </div>
+              <pre
+                className={`max-h-48 overflow-auto rounded-lg p-2 font-mono text-[11px] whitespace-pre-wrap ${
+                  item.isError
+                    ? "bg-red-950/60 text-red-200"
+                    : "bg-zinc-900 text-zinc-200"
+                }`}
+              >
+                {item.output}
+              </pre>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const STARTER_PROMPTS = [
+  "Explain Rust ownership and borrowing with a concise example",
+  "Write a TypeScript Zustand store pattern for async actions",
+  "Compare SQLite and JSON files for local desktop app storage",
+  "Help me draft a clear technical design document outline",
+];
+
+function CopyMessageButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Ignore clipboard errors
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={() => void handleCopy()}
+      title="Copy message"
+      className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-zinc-400 transition-colors hover:bg-zinc-200/70 hover:text-zinc-700 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+    >
+      {copied ? (
+        <>
+          <Check className="h-3.5 w-3.5 text-emerald-500" />
+          <span className="text-emerald-500">Copied</span>
+        </>
+      ) : (
+        <>
+          <Copy className="h-3.5 w-3.5" />
+          <span>Copy</span>
+        </>
+      )}
+    </button>
+  );
+}
+
+export function ChatView() {
+  const [input, setInput] = useState("");
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const bottomRef = useRef<HTMLDivElement>(null);
+
+  const messages = useAppStore((s) => s.messages);
+  const isStreaming = useAppStore((s) => s.isStreaming);
+  const streamingText = useAppStore((s) => s.streamingText);
+  const toolActivities = useAppStore((s) => s.toolActivities);
+  const pendingApproval = useAppStore((s) => s.pendingApproval);
+  const error = useAppStore((s) => s.error);
+  const settings = useAppStore((s) => s.settings);
+  const sendMessage = useAppStore((s) => s.sendMessage);
+  const respondToApproval = useAppStore((s) => s.respondToApproval);
+  const stopGeneration = useAppStore((s) => s.stopGeneration);
+  const clearError = useAppStore((s) => s.clearError);
+  const setView = useAppStore((s) => s.setView);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, streamingText, toolActivities, pendingApproval]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  }, [input]);
+
+  const handleSubmit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const trimmed = input.trim();
+    if (!trimmed || isStreaming) return;
+    setInput("");
+    await sendMessage(trimmed);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void handleSubmit();
+    }
+  };
+
+  const needsConfig = !settings.llmUrl.trim() || !settings.modelName.trim();
+
+  return (
+    <div className="flex min-w-0 flex-1 flex-col bg-white dark:bg-zinc-950">
+      {/* Messages area */}
+      <div className="flex-1 overflow-y-auto px-4 py-6">
+        <div className="mx-auto flex max-w-3xl flex-col gap-6">
+          {messages.length === 0 && !isStreaming ? (
+            <div className="flex flex-col items-center justify-center py-12 text-center">
+              <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-lg shadow-indigo-500/20">
+                <Sparkles className="h-7 w-7" />
+              </div>
+              <h1 className="text-2xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
+                Welcome to YTD AI
+              </h1>
+              <p className="mt-2 max-w-md text-sm text-zinc-500 dark:text-zinc-400">
+                Ask anything. Powered by{" "}
+                <span className="font-mono text-zinc-700 dark:text-zinc-300">
+                  rig-core
+                </span>{" "}
+                and your configured OpenAI-compatible LLM endpoint.
+              </p>
+
+              {needsConfig && (
+                <button
+                  type="button"
+                  onClick={() => setView("settings")}
+                  className="mt-5 inline-flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-medium text-amber-800 transition-colors hover:bg-amber-100 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300 dark:hover:bg-amber-500/20"
+                >
+                  <Settings className="h-4 w-4" />
+                  Configure LLM URL, API Key & Model in Settings
+                </button>
+              )}
+
+              <div className="mt-8 grid w-full max-w-2xl grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {STARTER_PROMPTS.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    onClick={() => void sendMessage(prompt)}
+                    className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 text-left text-sm text-zinc-700 transition-all hover:border-indigo-400 hover:bg-white hover:shadow-xs dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300 dark:hover:border-indigo-500/60 dark:hover:bg-zinc-900"
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <>
+              {messages.map((msg) => {
+                const isUser = msg.role === "user";
+                return (
+                  <div
+                    key={msg.id}
+                    className={`flex gap-3.5 ${isUser ? "justify-end" : "justify-start"}`}
+                  >
+                    {!isUser && (
+                      <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-600/10 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400">
+                        <Bot className="h-4 w-4" />
+                      </div>
+                    )}
+
+                    <div
+                      className={`group max-w-[85%] ${
+                        isUser
+                          ? "rounded-2xl rounded-tr-sm bg-indigo-600 px-4 py-2.5 text-white shadow-xs"
+                          : "min-w-0 flex-1 rounded-2xl rounded-tl-sm border border-zinc-200/80 bg-zinc-50/80 px-4 py-3 text-zinc-900 dark:border-zinc-800/80 dark:bg-zinc-900/70 dark:text-zinc-100"
+                      }`}
+                    >
+                      {isUser ? (
+                        <div className="text-[0.9375rem] leading-relaxed whitespace-pre-wrap">
+                          {msg.content}
+                        </div>
+                      ) : (
+                        <>
+                          <MarkdownRenderer content={msg.content} />
+                          <div className="mt-2 flex justify-end opacity-0 transition-opacity group-hover:opacity-100">
+                            <CopyMessageButton text={msg.content} />
+                          </div>
+                        </>
+                      )}
+                    </div>
+
+                    {isUser && (
+                      <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                        <User className="h-4 w-4" />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {isStreaming && (
+                <div className="flex justify-start gap-3.5">
+                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-600/10 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400">
+                    <Bot className="h-4 w-4 animate-pulse" />
+                  </div>
+                  <div className="min-w-0 max-w-[85%] flex-1 space-y-3 rounded-2xl rounded-tl-sm border border-indigo-200/80 bg-zinc-50/90 px-4 py-3 text-zinc-900 dark:border-indigo-500/30 dark:bg-zinc-900/80 dark:text-zinc-100">
+                    {toolActivities.length > 0 && (
+                      <div className="space-y-1.5">
+                        {toolActivities.map((item) => (
+                          <ToolActivityCard key={item.id} item={item} />
+                        ))}
+                      </div>
+                    )}
+
+                    {pendingApproval && (
+                      <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-sm dark:border-amber-500/40 dark:bg-amber-500/10">
+                        <div className="flex items-center gap-2 font-medium text-amber-800 dark:text-amber-300">
+                          <ShieldAlert className="h-4 w-4 shrink-0" />
+                          <span>Approve PowerShell Command?</span>
+                        </div>
+                        <p className="mt-1 text-xs text-amber-700/90 dark:text-amber-300/80">
+                          Working directory:{" "}
+                          <span className="font-mono">
+                            {pendingApproval.workspace}
+                          </span>
+                        </p>
+                        <pre className="mt-2 max-h-36 overflow-auto rounded-lg bg-zinc-900 p-2.5 font-mono text-xs text-zinc-100 whitespace-pre-wrap">
+                          {pendingApproval.command}
+                        </pre>
+                        <div className="mt-3 flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void respondToApproval(true, false)}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-emerald-500"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                            Allow Once
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void respondToApproval(true, true)}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-indigo-500"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Allow for This Session
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void respondToApproval(false, false)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                            Deny
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {streamingText ? (
+                      <MarkdownRenderer content={streamingText} />
+                    ) : !pendingApproval && toolActivities.length === 0 ? (
+                      <div className="flex items-center gap-1.5 py-1 text-sm text-zinc-500 dark:text-zinc-400">
+                        <span className="h-2 w-2 animate-bounce rounded-full bg-indigo-500 [animation-delay:-0.3s]" />
+                        <span className="h-2 w-2 animate-bounce rounded-full bg-indigo-500 [animation-delay:-0.15s]" />
+                        <span className="h-2 w-2 animate-bounce rounded-full bg-indigo-500" />
+                        <span className="ml-1.5">Thinking…</span>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {error && (
+            <div className="flex items-start gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="min-w-0 flex-1">
+                <p className="font-medium">Request failed</p>
+                <p className="mt-0.5 break-words opacity-90">{error}</p>
+              </div>
+              <button
+                type="button"
+                onClick={clearError}
+                className="rounded-md p-1 transition-colors hover:bg-red-200/50 dark:hover:bg-red-500/20"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
+          <div ref={bottomRef} />
+        </div>
+      </div>
+
+      {/* Bottom composer */}
+      <div className="border-t border-zinc-200 bg-white/90 px-4 py-3 backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-950/90">
+        <form
+          onSubmit={(e) => void handleSubmit(e)}
+          className="mx-auto flex max-w-3xl items-end gap-2 rounded-2xl border border-zinc-300 bg-zinc-50 px-3 py-2 shadow-xs transition-colors focus-within:border-indigo-500 focus-within:bg-white dark:border-zinc-700 dark:bg-zinc-900 dark:focus-within:border-indigo-500 dark:focus-within:bg-zinc-900"
+        >
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={handleKeyDown}
+            disabled={isStreaming}
+            placeholder="Ask a question… (Enter to send, Shift+Enter for new line)"
+            className="max-h-44 flex-1 resize-none bg-transparent py-1.5 text-sm text-zinc-900 placeholder-zinc-400 focus:outline-none disabled:opacity-60 dark:text-zinc-100 dark:placeholder-zinc-500"
+          />
+
+          {isStreaming ? (
+            <button
+              type="button"
+              onClick={() => void stopGeneration()}
+              title="Stop generating"
+              className="flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-red-600 px-3 text-xs font-medium text-white shadow-xs transition-colors hover:bg-red-500"
+            >
+              <Square className="h-3.5 w-3.5 fill-current" />
+              Stop
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!input.trim()}
+              title="Send message"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs transition-colors hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Send className="h-4 w-4" />
+            </button>
+          )}
+        </form>
+      </div>
+    </div>
+  );
+}

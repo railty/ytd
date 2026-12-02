@@ -1,0 +1,392 @@
+import { create } from "zustand";
+import { api } from "../api";
+import type {
+  AppSettings,
+  ChatMessage,
+  Conversation,
+  PendingApproval,
+  ThemeMode,
+  ToolActivity,
+} from "../types";
+
+export type ActiveView = "chat" | "settings";
+
+const DEFAULT_SETTINGS: AppSettings = {
+  llmUrl: "https://api.openai.com/v1",
+  apiKey: "",
+  modelName: "gpt-4o-mini",
+  systemPrompt: "You are a helpful AI assistant.",
+  theme: "dark",
+  workspacePath: "",
+  powershellApprovalMode: "allowlist",
+  powershellAllowlist: [
+    "Get-ChildItem",
+    "dir",
+    "ls",
+    "Get-Content",
+    "Get-Location",
+    "pwd",
+    "Select-String",
+    "Test-Path",
+    "git status",
+    "git log",
+    "git diff",
+    "git branch",
+  ],
+};
+
+function applyThemeClass(theme: ThemeMode) {
+  const root = document.documentElement;
+  if (theme === "dark") {
+    root.classList.add("dark");
+  } else {
+    root.classList.remove("dark");
+  }
+}
+
+interface AppState {
+  initialized: boolean;
+  view: ActiveView;
+  sidebarOpen: boolean;
+  settings: AppSettings;
+  conversations: Conversation[];
+  activeConversationId: string | null;
+  messages: ChatMessage[];
+  isStreaming: boolean;
+  streamingText: string;
+  toolActivities: ToolActivity[];
+  pendingApproval: PendingApproval | null;
+  sessionPowershellApproved: boolean;
+  error: string | null;
+
+  initialize: () => Promise<void>;
+  setView: (view: ActiveView) => void;
+  setSidebarOpen: (open: boolean) => void;
+  toggleSidebar: () => void;
+  saveSettings: (next: AppSettings) => Promise<void>;
+  toggleTheme: () => Promise<void>;
+  selectConversation: (id: string) => Promise<void>;
+  createNewChat: () => Promise<void>;
+  deleteConversation: (id: string) => Promise<void>;
+  sendMessage: (prompt: string) => Promise<void>;
+  respondToApproval: (approved: boolean, allowSession?: boolean) => Promise<void>;
+  revokeSessionPowershellApproval: () => Promise<void>;
+  stopGeneration: () => Promise<void>;
+  clearError: () => void;
+}
+
+export const useAppStore = create<AppState>((set, get) => ({
+  initialized: false,
+  view: "chat",
+  sidebarOpen: true,
+  settings: DEFAULT_SETTINGS,
+  conversations: [],
+  activeConversationId: null,
+  messages: [],
+  isStreaming: false,
+  streamingText: "",
+  toolActivities: [],
+  pendingApproval: null,
+  sessionPowershellApproved: false,
+  error: null,
+
+  initialize: async () => {
+    try {
+      const [loadedSettings, conversations] = await Promise.all([
+        api.getSettings(),
+        api.listConversations(),
+      ]);
+
+      const normalizedTheme: ThemeMode =
+        loadedSettings.theme === "light" ? "light" : "dark";
+      const settings: AppSettings = {
+        ...DEFAULT_SETTINGS,
+        ...loadedSettings,
+        theme: normalizedTheme,
+      };
+      applyThemeClass(settings.theme);
+
+      let activeConversationId: string | null = null;
+      let messages: ChatMessage[] = [];
+
+      if (conversations.length > 0) {
+        activeConversationId = conversations[0].id;
+        messages = await api.getMessages(activeConversationId);
+      }
+
+      set({
+        initialized: true,
+        settings,
+        conversations,
+        activeConversationId,
+        messages,
+        error: null,
+      });
+    } catch (err) {
+      applyThemeClass("dark");
+      set({
+        initialized: true,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  setView: (view) => set({ view, error: null }),
+
+  setSidebarOpen: (open) => set({ sidebarOpen: open }),
+
+  toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
+
+  saveSettings: async (next) => {
+    const normalized: AppSettings = {
+      ...next,
+      theme: next.theme === "light" ? "light" : "dark",
+    };
+    await api.saveSettings(normalized);
+    applyThemeClass(normalized.theme);
+    set({ settings: normalized });
+  },
+
+  toggleTheme: async () => {
+    const current = get().settings;
+    const nextTheme: ThemeMode = current.theme === "dark" ? "light" : "dark";
+    const nextSettings: AppSettings = { ...current, theme: nextTheme };
+    applyThemeClass(nextTheme);
+    set({ settings: nextSettings });
+    try {
+      await api.saveSettings(nextSettings);
+    } catch {
+      // Theme still updates visually even if disk write fails
+    }
+  },
+
+  selectConversation: async (id) => {
+    if (get().isStreaming) return;
+    try {
+      const messages = await api.getMessages(id);
+      set({
+        activeConversationId: id,
+        messages,
+        view: "chat",
+        error: null,
+      });
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  createNewChat: async () => {
+    if (get().isStreaming) return;
+    try {
+      const conv = await api.createConversation();
+      set((s) => ({
+        conversations: [conv, ...s.conversations],
+        activeConversationId: conv.id,
+        messages: [],
+        view: "chat",
+        error: null,
+      }));
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  deleteConversation: async (id) => {
+    if (get().isStreaming && get().activeConversationId === id) {
+      await api.stopGeneration().catch(() => {});
+    }
+    try {
+      await api.deleteConversation(id);
+      const remaining = get().conversations.filter((c) => c.id !== id);
+      const wasActive = get().activeConversationId === id;
+
+      if (wasActive) {
+        if (remaining.length > 0) {
+          const nextId = remaining[0].id;
+          const nextMessages = await api.getMessages(nextId);
+          set({
+            conversations: remaining,
+            activeConversationId: nextId,
+            messages: nextMessages,
+            isStreaming: false,
+            streamingText: "",
+          });
+        } else {
+          set({
+            conversations: [],
+            activeConversationId: null,
+            messages: [],
+            isStreaming: false,
+            streamingText: "",
+          });
+        }
+      } else {
+        set({ conversations: remaining });
+      }
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  sendMessage: async (rawPrompt) => {
+    const prompt = rawPrompt.trim();
+    if (!prompt || get().isStreaming) return;
+
+    set({ error: null });
+
+    let conversationId = get().activeConversationId;
+    try {
+      if (!conversationId) {
+        const conv = await api.createConversation();
+        conversationId = conv.id;
+        set((s) => ({
+          conversations: [conv, ...s.conversations],
+          activeConversationId: conv.id,
+          messages: [],
+        }));
+      }
+
+      const optimisticUserMsg: ChatMessage = {
+        id: `temp-user-${Date.now()}`,
+        conversationId,
+        role: "user",
+        content: prompt,
+        createdAt: new Date().toISOString(),
+      };
+
+      set((s) => ({
+        messages: [...s.messages, optimisticUserMsg],
+        isStreaming: true,
+        streamingText: "",
+        toolActivities: [],
+        pendingApproval: null,
+        error: null,
+      }));
+
+      await api.sendMessage(conversationId, prompt, (chunk) => {
+        if (chunk.event === "delta") {
+          set((s) => ({ streamingText: s.streamingText + chunk.data.text }));
+        } else if (chunk.event === "toolCall") {
+          set((s) => ({
+            toolActivities: [
+              ...s.toolActivities,
+              {
+                id: chunk.data.id,
+                name: chunk.data.name,
+                arguments: chunk.data.arguments,
+                status: "running",
+              },
+            ],
+          }));
+        } else if (chunk.event === "approvalRequest") {
+          set((s) => ({
+            pendingApproval: chunk.data,
+            toolActivities: s.toolActivities.map((t) =>
+              t.id === chunk.data.id
+                ? { ...t, status: "waiting_approval" }
+                : t,
+            ),
+          }));
+        } else if (chunk.event === "toolResult") {
+          set((s) => ({
+            pendingApproval:
+              s.pendingApproval?.id === chunk.data.id
+                ? null
+                : s.pendingApproval,
+            toolActivities: s.toolActivities.map((t) =>
+              t.id === chunk.data.id
+                ? {
+                    ...t,
+                    output: chunk.data.output,
+                    isError: chunk.data.isError,
+                    status: chunk.data.isError ? "error" : "done",
+                  }
+                : t,
+            ),
+          }));
+        } else if (chunk.event === "error") {
+          set({ error: chunk.data.message });
+        }
+      });
+
+      const [refreshedMessages, refreshedConversations] = await Promise.all([
+        api.getMessages(conversationId),
+        api.listConversations(),
+      ]);
+
+      set({
+        messages: refreshedMessages,
+        conversations: refreshedConversations,
+        isStreaming: false,
+        streamingText: "",
+        toolActivities: [],
+        pendingApproval: null,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (conversationId) {
+        const [refreshedMessages, refreshedConversations] = await Promise.all([
+          api.getMessages(conversationId).catch(() => get().messages),
+          api.listConversations().catch(() => get().conversations),
+        ]);
+        set({
+          messages: refreshedMessages,
+          conversations: refreshedConversations,
+          isStreaming: false,
+          streamingText: "",
+          toolActivities: [],
+          pendingApproval: null,
+          error: msg,
+        });
+      } else {
+        set({
+          isStreaming: false,
+          streamingText: "",
+          toolActivities: [],
+          pendingApproval: null,
+          error: msg,
+        });
+      }
+    }
+  },
+
+  respondToApproval: async (approved, allowSession = false) => {
+    const pending = get().pendingApproval;
+    if (!pending) return;
+    set((s) => ({
+      pendingApproval: null,
+      sessionPowershellApproved:
+        approved && allowSession ? true : s.sessionPowershellApproved,
+      toolActivities: s.toolActivities.map((t) =>
+        t.id === pending.id
+          ? { ...t, status: approved ? "running" : "error" }
+          : t,
+      ),
+    }));
+    try {
+      await api.respondToolApproval(pending.id, approved, allowSession);
+    } catch {
+      // Ignore if already cancelled
+    }
+  },
+
+  revokeSessionPowershellApproval: async () => {
+    set({ sessionPowershellApproved: false });
+    try {
+      await api.setSessionPowershellApproved(false);
+    } catch {
+      // Ignore
+    }
+  },
+
+  stopGeneration: async () => {
+    set({ pendingApproval: null });
+    try {
+      await api.stopGeneration();
+    } catch {
+      // Ignore if already finished
+    }
+  },
+
+  clearError: () => set({ error: null }),
+}));
