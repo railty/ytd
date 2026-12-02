@@ -162,3 +162,17 @@
   background: transparent !important;
   padding: 0 !important;
 }
+
+@keyframes indeterminate-progress {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.animate-indeterminate-progress {
+  width: 35%;
+  animation: indeterminate-progress 1.4s ease-in-out infinite;
+}

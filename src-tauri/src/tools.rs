@@ -5,15 +5,22 @@ use rig_core::message::ToolName;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::path::Path;
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot};
 
 const MAX_READ_BYTES: usize = 200_000;
 const MAX_DOWNLOAD_BYTES: usize = 100 * 1024 * 1024; // 100 MB
 const MAX_SHELL_OUTPUT_CHARS: usize = 24_000;
+
+#[derive(Debug, Clone)]
+pub struct ToolProgressUpdate {
+    pub percent: Option<f64>,
+    pub label: Option<String>,
+}
 
 pub struct ToolContext<'a> {
     pub workspace_root: &'a Path,
@@ -325,10 +332,292 @@ fn build_augmented_path(bin_dir: &Path) -> std::ffi::OsString {
     std::env::join_paths(paths).unwrap_or_else(|_| bin_dir.as_os_str().to_os_string())
 }
 
+fn parse_hms_seconds(token: &str) -> Option<f64> {
+    let clean = token.trim().trim_end_matches([',', ';', ')']);
+    let mut parts = clean.split(':');
+    let h: f64 = parts.next()?.parse().ok()?;
+    let m: f64 = parts.next()?.parse().ok()?;
+    let s: f64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || h < 0.0 || m < 0.0 || s < 0.0 {
+        return None;
+    }
+    Some(h * 3600.0 + m * 60.0 + s)
+}
+
+fn parse_ffmpeg_duration(line: &str) -> Option<f64> {
+    let idx = line.find("Duration:")?;
+    let rest = line[idx + "Duration:".len()..].trim_start();
+    let token = rest.split([',', ' ']).next()?;
+    parse_hms_seconds(token)
+}
+
+fn parse_ffmpeg_time(line: &str) -> Option<(f64, String)> {
+    let idx = line.find("time=")?;
+    let rest = &line[idx + "time=".len()..];
+    let token = rest.split_whitespace().next()?;
+    let secs = parse_hms_seconds(token)?;
+    let short = token.split('.').next().unwrap_or(token).to_string();
+    Some((secs, short))
+}
+
+fn parse_ytdlp_download_percent(line: &str) -> Option<f64> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with("[download]") {
+        return None;
+    }
+    let after = trimmed["[download]".len()..].trim_start();
+    let pct_idx = after.find('%')?;
+    let num_str = after[..pct_idx].trim();
+    let val: f64 = num_str.parse().ok()?;
+    if val.is_finite() {
+        Some(val.clamp(0.0, 100.0))
+    } else {
+        None
+    }
+}
+
+fn parse_progress_from_line(
+    line: &str,
+    ffmpeg_duration_secs: &mut Option<f64>,
+) -> Option<ToolProgressUpdate> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if let Some(pct) = parse_ytdlp_download_percent(trimmed) {
+        return Some(ToolProgressUpdate {
+            percent: Some(pct),
+            label: Some("Downloading…".to_string()),
+        });
+    }
+
+    if trimmed.starts_with("[download] Destination:") {
+        return Some(ToolProgressUpdate {
+            percent: Some(0.0),
+            label: Some("Downloading…".to_string()),
+        });
+    }
+    if trimmed.starts_with("[ExtractAudio]") {
+        return Some(ToolProgressUpdate {
+            percent: None,
+            label: Some("Extracting audio…".to_string()),
+        });
+    }
+    if trimmed.starts_with("[Merger]") {
+        return Some(ToolProgressUpdate {
+            percent: None,
+            label: Some("Merging video & audio…".to_string()),
+        });
+    }
+    if trimmed.starts_with("[SubtitlesConvertor]") || trimmed.starts_with("[EmbedSubtitle]") {
+        return Some(ToolProgressUpdate {
+            percent: None,
+            label: Some("Processing subtitles…".to_string()),
+        });
+    }
+    if trimmed.starts_with("[Metadata]") || trimmed.starts_with("[EmbedThumbnail]") {
+        return Some(ToolProgressUpdate {
+            percent: None,
+            label: Some("Embedding metadata…".to_string()),
+        });
+    }
+
+    if let Some(dur) = parse_ffmpeg_duration(trimmed) {
+        if dur > 0.0 {
+            *ffmpeg_duration_secs = Some(dur);
+        }
+    }
+
+    if let Some((cur, short_time)) = parse_ffmpeg_time(trimmed) {
+        if let Some(dur) = *ffmpeg_duration_secs {
+            if dur > 0.0 {
+                let pct = ((cur / dur) * 100.0).clamp(0.0, 100.0);
+                return Some(ToolProgressUpdate {
+                    percent: Some(pct),
+                    label: Some("Processing media…".to_string()),
+                });
+            }
+        }
+        return Some(ToolProgressUpdate {
+            percent: None,
+            label: Some(format!("Processing media ({short_time})…")),
+        });
+    }
+
+    None
+}
+
+fn is_intermediate_progress_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if let Some(pct) = parse_ytdlp_download_percent(trimmed) {
+        return pct < 100.0;
+    }
+    false
+}
+
+async fn read_stream_with_progress<R: AsyncRead + Unpin>(
+    mut reader: R,
+    progress_tx: Option<mpsc::UnboundedSender<ToolProgressUpdate>>,
+    ffmpeg_duration: Arc<Mutex<Option<f64>>>,
+) -> String {
+    let mut buf = [0u8; 4096];
+    let mut pending = Vec::<u8>::new();
+    let mut collected = String::new();
+    let mut last_pct: Option<i32> = None;
+
+    let mut process_line = async |raw_line: &[u8]| {
+        let line = String::from_utf8_lossy(raw_line);
+        if let Some(ref tx) = progress_tx {
+            let mut dur = ffmpeg_duration.lock().await;
+            if let Some(update) = parse_progress_from_line(&line, &mut dur) {
+                let rounded = update.percent.map(|p| p.round() as i32);
+                let should_send = match rounded {
+                    Some(r) => last_pct != Some(r),
+                    None => true,
+                };
+                if should_send {
+                    if rounded.is_some() {
+                        last_pct = rounded;
+                    }
+                    let _ = tx.send(update);
+                }
+            }
+        }
+        if !is_intermediate_progress_line(&line) {
+            if !collected.is_empty() {
+                collected.push('\n');
+            }
+            collected.push_str(line.trim_end());
+        }
+    };
+
+    loop {
+        match reader.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => {
+                for &b in &buf[..n] {
+                    if b == b'\n' || b == b'\r' {
+                        if !pending.is_empty() {
+                            process_line(&pending).await;
+                            pending.clear();
+                        }
+                    } else {
+                        pending.push(b);
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+
+    if !pending.is_empty() {
+        process_line(&pending).await;
+    }
+
+    collected
+}
+
+fn strip_simple_tags(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_tag = false;
+    for ch in input.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Compacts `.srt` / `.vtt` subtitle files by removing cue numbers, inline tags,
+/// and consecutive duplicate lines (very common in YouTube auto-captions), while
+/// preserving periodic `[HH:MM:SS]` timestamps for reference.
+fn compact_subtitle_transcript(raw: &str) -> Option<String> {
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut last_text = String::new();
+    let mut last_emitted_ts_secs: Option<f64> = None;
+    let mut current_ts: Option<(f64, String)> = None;
+
+    for raw_line in raw.lines() {
+        let trimmed = raw_line.trim().trim_start_matches('\u{feff}');
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Skip VTT headers & numeric SRT cue indices
+        if trimmed == "WEBVTT"
+            || trimmed.starts_with("Kind:")
+            || trimmed.starts_with("Language:")
+            || trimmed.chars().all(|c| c.is_ascii_digit())
+        {
+            continue;
+        }
+        // Detect timestamp lines: `00:00:01,429 --> 00:00:05,829` or `00:00:01.429 --> ...`
+        if trimmed.contains("-->") {
+            if let Some(start_token) = trimmed.split("-->").next() {
+                let normalized = start_token.trim().replace(',', ".");
+                if let Some(secs) = parse_hms_seconds(&normalized) {
+                    let short = normalized.split('.').next().unwrap_or(&normalized).to_string();
+                    current_ts = Some((secs, short));
+                }
+            }
+            continue;
+        }
+
+        let cleaned = strip_simple_tags(trimmed);
+        let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+        if collapsed.is_empty() {
+            continue;
+        }
+
+        // Skip exact duplicates or lines already included at the end of the previous line
+        if collapsed == last_text || last_text.ends_with(&collapsed) {
+            continue;
+        }
+        // If the new line extends the previous line, replace the last emitted line
+        if !last_text.is_empty() && collapsed.starts_with(&last_text) {
+            if let Some(prev) = out_lines.last_mut() {
+                if let Some(prefix_end) = prev.find("] ") {
+                    let prefix = prev[..prefix_end + 2].to_string();
+                    *prev = format!("{prefix}{collapsed}");
+                } else {
+                    *prev = collapsed.clone();
+                }
+                last_text = collapsed;
+                continue;
+            }
+        }
+
+        let ts_prefix = match (&current_ts, last_emitted_ts_secs) {
+            (Some((secs, short)), None) => {
+                last_emitted_ts_secs = Some(*secs);
+                format!("[{short}] ")
+            }
+            (Some((secs, short)), Some(prev_secs)) if *secs - prev_secs >= 15.0 => {
+                last_emitted_ts_secs = Some(*secs);
+                format!("[{short}] ")
+            }
+            _ => String::new(),
+        };
+
+        out_lines.push(format!("{ts_prefix}{collapsed}"));
+        last_text = collapsed;
+    }
+
+    if out_lines.is_empty() {
+        None
+    } else {
+        Some(out_lines.join("\n"))
+    }
+}
+
 pub async fn execute_workspace_tool(
     name: &str,
     args: &Map<String, Value>,
     ctx: &ToolContext<'_>,
+    progress_tx: Option<mpsc::UnboundedSender<ToolProgressUpdate>>,
 ) -> Result<String, String> {
     let workspace_root = ctx.workspace_root;
     match name {
@@ -397,6 +686,12 @@ pub async fn execute_workspace_tool(
             let start_line = args.get("start_line").and_then(Value::as_u64);
             let end_line = args.get("end_line").and_then(Value::as_u64);
 
+            let ext = target
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+
             let mut output = if start_line.is_some() || end_line.is_some() {
                 let start = start_line.unwrap_or(1).max(1) as usize;
                 let end = end_line.map(|e| e as usize);
@@ -409,6 +704,16 @@ pub async fn execute_workspace_tool(
                     .map(|(idx, line)| format!("{}: {line}", idx + 1))
                     .collect::<Vec<_>>()
                     .join("\n")
+            } else if matches!(ext.as_str(), "srt" | "vtt") {
+                if let Some(compacted) = compact_subtitle_transcript(&text) {
+                    format!(
+                        "[Compacted subtitle transcript ({} bytes -> {} bytes); pass start_line/end_line if you need raw SRT lines]\n\n{compacted}",
+                        text.len(),
+                        compacted.len()
+                    )
+                } else {
+                    text
+                }
             } else {
                 text
             };
@@ -495,11 +800,13 @@ pub async fn execute_workspace_tool(
                 ));
             }
 
+            let content_length = resp.content_length();
             let mut file = tokio::fs::File::create(&target)
                 .await
                 .map_err(|e| format!("Failed to create destination file '{rel}': {e}"))?;
 
             let mut total: usize = 0;
+            let mut last_pct: i32 = -1;
             let mut stream = resp.bytes_stream();
             while let Some(chunk) = stream.next().await {
                 let bytes = chunk.map_err(|e| format!("Error reading download stream: {e}"))?;
@@ -512,6 +819,19 @@ pub async fn execute_workspace_tool(
                 file.write_all(&bytes)
                     .await
                     .map_err(|e| format!("Failed writing downloaded bytes to '{rel}': {e}"))?;
+                if let (Some(tx), Some(expected)) = (&progress_tx, content_length) {
+                    if expected > 0 {
+                        let pct = ((total as f64 / expected as f64) * 100.0).clamp(0.0, 100.0);
+                        let rounded = pct.round() as i32;
+                        if rounded != last_pct {
+                            last_pct = rounded;
+                            let _ = tx.send(ToolProgressUpdate {
+                                percent: Some(pct),
+                                label: Some("Downloading file…".to_string()),
+                            });
+                        }
+                    }
+                }
             }
             file.flush()
                 .await
@@ -524,23 +844,48 @@ pub async fn execute_workspace_tool(
             let command = get_str(args, "command")?;
             let timeout_secs = ctx.powershell_timeout_secs.clamp(5, 3600);
             let augmented_path = build_augmented_path(ctx.bin_dir);
-            let child = Command::new("powershell")
+            let mut child = Command::new("powershell")
                 .args(["-NoProfile", "-NonInteractive", "-Command", command])
                 .current_dir(workspace_root)
                 .env("PATH", augmented_path)
                 .env("YTD_BIN_DIR", ctx.bin_dir)
-                .output();
-
-            let output = tokio::time::timeout(Duration::from_secs(timeout_secs), child)
-                .await
-                .map_err(|_| {
-                    format!("PowerShell command timed out after {timeout_secs} seconds.")
-                })?
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
                 .map_err(|e| format!("Failed to execute PowerShell: {e}"))?;
 
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let code = output.status.code().unwrap_or(-1);
+            let stdout_pipe = child
+                .stdout
+                .take()
+                .ok_or_else(|| "Failed to capture PowerShell stdout.".to_string())?;
+            let stderr_pipe = child
+                .stderr
+                .take()
+                .ok_or_else(|| "Failed to capture PowerShell stderr.".to_string())?;
+
+            let ffmpeg_duration = Arc::new(Mutex::new(None));
+            let stdout_fut =
+                read_stream_with_progress(stdout_pipe, progress_tx.clone(), ffmpeg_duration.clone());
+            let stderr_fut =
+                read_stream_with_progress(stderr_pipe, progress_tx, ffmpeg_duration);
+
+            let run_fut = async {
+                let (stdout, stderr, status_res) =
+                    tokio::join!(stdout_fut, stderr_fut, child.wait());
+                let status =
+                    status_res.map_err(|e| format!("Failed waiting for PowerShell: {e}"))?;
+                Ok::<_, String>((stdout, stderr, status))
+            };
+
+            let (stdout, stderr, status) =
+                tokio::time::timeout(Duration::from_secs(timeout_secs), run_fut)
+                    .await
+                    .map_err(|_| {
+                        format!("PowerShell command timed out after {timeout_secs} seconds.")
+                    })??;
+
+            let code = status.code().unwrap_or(-1);
 
             let mut result = format!("Exit code: {code}");
             if !stdout.trim().is_empty() {

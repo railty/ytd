@@ -56,6 +56,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   modelName: "gpt-4o-mini",
   systemPrompt: "",
   theme: "dark",
+  mode: "basic",
   workspacePath: "",
   powershellApprovalMode: "allowlist",
   powershellAllowlist: [
@@ -381,6 +382,24 @@ export const useAppStore = create<AppState>((set, get) => ({
                 status: "running",
               },
             ],
+          }));
+        } else if (chunk.event === "toolProgress") {
+          set((s) => ({
+            toolActivities: s.toolActivities.map((t) =>
+              t.id === chunk.data.id
+                ? {
+                    ...t,
+                    progressPercent:
+                      chunk.data.percent !== null
+                        ? chunk.data.percent
+                        : t.progressPercent,
+                    progressLabel:
+                      chunk.data.label !== null
+                        ? chunk.data.label
+                        : t.progressLabel,
+                  }
+                : t,
+            ),
           }));
         } else if (chunk.event === "approvalRequest") {
           set((s) => ({

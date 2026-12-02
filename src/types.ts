@@ -1,4 +1,5 @@
 export type ThemeMode = "dark" | "light";
+export type AppMode = "basic" | "advance";
 export type PowerShellApprovalMode = "ask" | "allowlist" | "always_allow";
 
 export interface DependencySpec {
@@ -44,6 +45,7 @@ export interface AppSettings {
   modelName: string;
   systemPrompt: string;
   theme: ThemeMode;
+  mode: AppMode;
   workspacePath: string;
   powershellApprovalMode: PowerShellApprovalMode;
   powershellAllowlist: string[];
@@ -89,6 +91,8 @@ export interface ToolActivity {
   output?: string;
   isError?: boolean;
   status: "running" | "waiting_approval" | "done" | "error";
+  progressPercent?: number | null;
+  progressLabel?: string | null;
 }
 
 export interface PendingApproval {
@@ -101,6 +105,15 @@ export interface PendingApproval {
 export type StreamChunk =
   | { event: "delta"; data: { text: string } }
   | { event: "toolCall"; data: { id: string; name: string; arguments: string } }
+  | {
+      event: "toolProgress";
+      data: {
+        id: string;
+        name: string;
+        percent: number | null;
+        label: string | null;
+      };
+    }
   | {
       event: "toolResult";
       data: { id: string; name: string; output: string; isError: boolean };

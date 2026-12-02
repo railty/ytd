@@ -21,6 +21,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { useAppStore } from "../store/useAppStore";
+import { STARTER_PROMPTS } from "../starterPrompts";
 import type { ToolActivity } from "../types";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 
@@ -51,7 +52,11 @@ function ToolActivityCard({ item }: { item: ToolActivity }) {
           {item.status === "running" && (
             <>
               <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-500" />
-              <span className="text-zinc-500 dark:text-zinc-400">Running…</span>
+              <span className="text-zinc-500 dark:text-zinc-400">
+                {typeof item.progressPercent === "number"
+                  ? `${Math.round(item.progressPercent)}%`
+                  : "Running…"}
+              </span>
             </>
           )}
           {item.status === "waiting_approval" && (
@@ -103,26 +108,118 @@ function ToolActivityCard({ item }: { item: ToolActivity }) {
   );
 }
 
-const STARTER_PROMPTS: Array<
-  { label: string; fill: string } | { label: string; prompt: string }
-> = [
-  {
-    label: "Paste a YouTube link and see what happens",
-    fill: "https://www.youtube.com/watch?v=M_BZP5GPgb0",
-  },
-  {
-    label: "Download subtitles (SRT) and summarize a video",
-    fill: "Download the subtitles and summarize this video: ",
-  },
-  {
-    label: "Extract MP3 audio with cover art from a video",
-    fill: "Extract MP3 audio with metadata and thumbnail from ",
-  },
-  {
-    label: "List media files in my workspace",
-    prompt: "List the media files in my workspace and show their file sizes.",
-  },
-];
+function inferToolLabel(item?: ToolActivity): string {
+  if (!item) return "Working…";
+  if (item.progressLabel) return item.progressLabel;
+
+  switch (item.name) {
+    case "load_skill":
+      return "Preparing tools…";
+    case "list_directory":
+      return "Scanning workspace…";
+    case "read_file":
+      return "Reading file…";
+    case "write_file":
+      return "Saving file…";
+    case "delete_file":
+      return "Removing file…";
+    case "download_file":
+      return "Downloading file…";
+    case "run_powershell": {
+      let cmd = item.arguments;
+      try {
+        const parsed = JSON.parse(item.arguments) as { command?: string };
+        if (typeof parsed.command === "string") {
+          cmd = parsed.command;
+        }
+      } catch {
+        // Use raw arguments fallback
+      }
+      const lower = cmd.toLowerCase();
+      if (lower.includes("test-path")) return "Checking tools…";
+      if (lower.includes("ffprobe")) return "Inspecting media metadata…";
+      if (lower.includes("ffmpeg")) return "Processing media…";
+      if (lower.includes("yt-dlp")) {
+        if (
+          lower.includes("--skip-download") &&
+          (lower.includes("--print") ||
+            lower.includes(" -f ") ||
+            lower.includes("--list-subs"))
+        ) {
+          return "Fetching video info…";
+        }
+        if (
+          lower.includes("--write-subs") ||
+          lower.includes("--write-auto-subs")
+        ) {
+          return "Downloading subtitles…";
+        }
+        if (lower.includes(" -x ") || lower.includes("--audio-format")) {
+          return "Extracting audio…";
+        }
+        return "Downloading video…";
+      }
+      return "Running task…";
+    }
+    default:
+      return "Working…";
+  }
+}
+
+function BasicProgressBar({
+  activities,
+  hasPendingApproval,
+}: {
+  activities: ToolActivity[];
+  hasPendingApproval: boolean;
+}) {
+  const active =
+    [...activities]
+      .reverse()
+      .find(
+        (t) => t.status === "running" || t.status === "waiting_approval",
+      ) ?? activities[activities.length - 1];
+
+  const pct =
+    typeof active?.progressPercent === "number" &&
+    Number.isFinite(active.progressPercent)
+      ? Math.max(0, Math.min(100, Math.round(active.progressPercent)))
+      : null;
+
+  const label = hasPendingApproval
+    ? "Awaiting command approval…"
+    : inferToolLabel(active);
+
+  return (
+    <div className="rounded-xl border border-zinc-200/80 bg-white/80 px-3.5 py-2.5 dark:border-zinc-800 dark:bg-zinc-950/60">
+      <div className="mb-2 flex items-center justify-between gap-2 text-xs">
+        <span className="flex items-center gap-2 font-medium text-zinc-700 dark:text-zinc-200">
+          {hasPendingApproval ? (
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+          ) : (
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-indigo-500" />
+          )}
+          <span>{label}</span>
+        </span>
+        {pct !== null && (
+          <span className="font-mono text-[11px] font-semibold text-indigo-600 tabular-nums dark:text-indigo-400">
+            {pct}%
+          </span>
+        )}
+      </div>
+      <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+        {pct !== null ? (
+          <div
+            className="h-full rounded-full bg-indigo-500 transition-[width] duration-200 ease-out"
+            style={{ width: `${pct}%` }}
+          />
+        ) : (
+          <div className="animate-indeterminate-progress h-full rounded-full bg-indigo-500/85" />
+        )}
+      </div>
+    </div>
+  );
+}
 
 function CopyMessageButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -477,13 +574,26 @@ export function ChatView() {
                     <Bot className="h-4 w-4 animate-pulse" />
                   </div>
                   <div className="min-w-0 max-w-[85%] flex-1 space-y-3 rounded-2xl rounded-tl-sm border border-indigo-200/80 bg-zinc-50/90 px-4 py-3 text-zinc-900 dark:border-indigo-500/30 dark:bg-zinc-900/80 dark:text-zinc-100">
-                    {toolActivities.length > 0 && (
-                      <div className="space-y-1.5">
-                        {toolActivities.map((item) => (
-                          <ToolActivityCard key={item.id} item={item} />
-                        ))}
-                      </div>
-                    )}
+                    {toolActivities.length > 0 &&
+                      (settings.mode === "advance" ? (
+                        <div className="space-y-1.5">
+                          {toolActivities.map((item) => (
+                            <ToolActivityCard key={item.id} item={item} />
+                          ))}
+                        </div>
+                      ) : (
+                        (toolActivities.some(
+                          (t) =>
+                            t.status === "running" ||
+                            t.status === "waiting_approval",
+                        ) ||
+                          !streamingText) && (
+                          <BasicProgressBar
+                            activities={toolActivities}
+                            hasPendingApproval={Boolean(pendingApproval)}
+                          />
+                        )
+                      ))}
 
                     {pendingApproval && (() => {
                       const allowPrefixes = extractAllowlistPrefixes(

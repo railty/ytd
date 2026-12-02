@@ -33,7 +33,7 @@ Test-Path "$env:YTD_BIN_DIR\deno.exe"
    - For a **playlist**, normalize to `'https://www.youtube.com/playlist?list=<PLAYLIST_ID>'`.
    - This avoids `&` in commands and prevents accidental full-playlist downloads.
 3. **Keep downloads inside the workspace** using relative paths (e.g., `-P 'downloads'` or `.`). Never write outside the workspace.
-4. **Always pass `--no-progress`** so stdout stays clean and concise instead of flooding logs with progress bars.
+4. **Pass `--newline` on download/extract commands** so the app can stream live download progress percentages to the UI (intermediate progress lines are automatically filtered from tool output). Use `--no-progress` only for metadata/format inspection commands (`-F`, `--skip-download --print`).
 5. **Run one single-line command per `run_powershell` call** — do **not** combine `Test-Path` and `yt-dlp` into a multi-line `if / else` block or `;`-chained script. Running them as separate single-line commands allows `Test-Path` to auto-approve and lets the user "Always Allow" `yt-dlp`.
 
 ## Common Tasks
@@ -72,25 +72,25 @@ If the user only pasted a URL without specifying what to do, briefly present the
 Default good quality (up to 1080p MP4 — avoids huge 4K files unless requested):
 
 ```powershell
-yt-dlp --no-progress -P 'downloads' -f 'bestvideo[height<=1080]+bestaudio/best[height<=1080]' --merge-output-format mp4 -o '%(title)s.%(ext)s' 'https://www.youtube.com/watch?v=VIDEO_ID'
+yt-dlp --newline -P 'downloads' -f 'bestvideo[height<=1080]+bestaudio/best[height<=1080]' --merge-output-format mp4 -o '%(title)s.%(ext)s' 'https://www.youtube.com/watch?v=VIDEO_ID'
 ```
 
 Specific max resolution (e.g., 720p):
 
 ```powershell
-yt-dlp --no-progress -P 'downloads' -f 'bestvideo[height<=720]+bestaudio/best[height<=720]' --merge-output-format mp4 -o '%(title)s.%(ext)s' 'https://www.youtube.com/watch?v=VIDEO_ID'
+yt-dlp --newline -P 'downloads' -f 'bestvideo[height<=720]+bestaudio/best[height<=720]' --merge-output-format mp4 -o '%(title)s.%(ext)s' 'https://www.youtube.com/watch?v=VIDEO_ID'
 ```
 
 Best available quality (including 4K if available):
 
 ```powershell
-yt-dlp --no-progress -P 'downloads' -f 'bestvideo+bestaudio/best' --merge-output-format mp4 -o '%(title)s.%(ext)s' 'https://www.youtube.com/watch?v=VIDEO_ID'
+yt-dlp --newline -P 'downloads' -f 'bestvideo+bestaudio/best' --merge-output-format mp4 -o '%(title)s.%(ext)s' 'https://www.youtube.com/watch?v=VIDEO_ID'
 ```
 
 Download by specific format IDs from `-F`:
 
 ```powershell
-yt-dlp --no-progress -P 'downloads' -f '137+140' --merge-output-format mp4 'https://www.youtube.com/watch?v=VIDEO_ID'
+yt-dlp --newline -P 'downloads' -f '137+140' --merge-output-format mp4 'https://www.youtube.com/watch?v=VIDEO_ID'
 ```
 
 ### 3. Extract Audio Only
@@ -98,13 +98,13 @@ yt-dlp --no-progress -P 'downloads' -f '137+140' --merge-output-format mp4 'http
 Best audio as MP3 (with embedded metadata and cover art):
 
 ```powershell
-yt-dlp --no-progress -P 'downloads' -x --audio-format mp3 --audio-quality 0 --embed-metadata --embed-thumbnail -o '%(title)s.%(ext)s' 'https://www.youtube.com/watch?v=VIDEO_ID'
+yt-dlp --newline -P 'downloads' -x --audio-format mp3 --audio-quality 0 --embed-metadata --embed-thumbnail -o '%(title)s.%(ext)s' 'https://www.youtube.com/watch?v=VIDEO_ID'
 ```
 
 Lossless FLAC or WAV (e.g., for transcription):
 
 ```powershell
-yt-dlp --no-progress -P 'downloads' -x --audio-format wav -o '%(title)s.%(ext)s' 'https://www.youtube.com/watch?v=VIDEO_ID'
+yt-dlp --newline -P 'downloads' -x --audio-format wav -o '%(title)s.%(ext)s' 'https://www.youtube.com/watch?v=VIDEO_ID'
 ```
 
 ### 4. Subtitles & Thumbnails
@@ -112,13 +112,13 @@ yt-dlp --no-progress -P 'downloads' -x --audio-format wav -o '%(title)s.%(ext)s'
 Download video with embedded English subtitles (including auto-generated fallback):
 
 ```powershell
-yt-dlp --no-progress -P 'downloads' -f 'bestvideo[height<=1080]+bestaudio/best[height<=1080]' --merge-output-format mp4 --write-subs --write-auto-subs --sub-langs 'en' --embed-subs -o '%(title)s.%(ext)s' 'https://www.youtube.com/watch?v=VIDEO_ID'
+yt-dlp --newline -P 'downloads' -f 'bestvideo[height<=1080]+bestaudio/best[height<=1080]' --merge-output-format mp4 --write-subs --write-auto-subs --sub-langs 'en' --embed-subs -o '%(title)s.%(ext)s' 'https://www.youtube.com/watch?v=VIDEO_ID'
 ```
 
 Download subtitles only (converted to SRT, no video):
 
 ```powershell
-yt-dlp --no-progress -P 'downloads' --skip-download --write-subs --write-auto-subs --sub-langs 'en' --convert-subs srt -o '%(title)s.%(ext)s' 'https://www.youtube.com/watch?v=VIDEO_ID'
+yt-dlp --newline -P 'downloads' --skip-download --write-subs --write-auto-subs --sub-langs 'en' --convert-subs srt -o '%(title)s.%(ext)s' 'https://www.youtube.com/watch?v=VIDEO_ID'
 ```
 
 Download subtitles (SRT) and summarize the video:

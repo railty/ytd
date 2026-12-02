@@ -24,6 +24,7 @@ import { api } from "../api";
 import { useAppStore } from "../store/useAppStore";
 import { useUpdaterStore } from "../store/useUpdaterStore";
 import type {
+  AppMode,
   AppSettings,
   DependenciesStatus,
   PowerShellApprovalMode,
@@ -707,6 +708,47 @@ export function SettingsView() {
                   </p>
                 </div>
               )}
+            </div>
+
+            {/* Chat Display Mode */}
+            <div>
+              <span className="block text-sm font-medium text-zinc-700 dark:text-zinc-200">
+                Display Mode
+              </span>
+              <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                Choose between a clean progress bar (Basic) or detailed tool
+                call cards (Advance).
+              </p>
+              <div className="mt-1.5 grid grid-cols-2 gap-2.5">
+                {(
+                  [
+                    {
+                      id: "basic",
+                      label: "Basic",
+                      desc: "Show a clean progress bar",
+                    },
+                    {
+                      id: "advance",
+                      label: "Advance",
+                      desc: "Show tool calls & outputs",
+                    },
+                  ] as { id: AppMode; label: string; desc: string }[]
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setForm({ ...form, mode: opt.id })}
+                    className={`rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+                      form.mode === opt.id
+                        ? "border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
+                        : "border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                    }`}
+                  >
+                    <div className="text-sm font-medium">{opt.label}</div>
+                    <div className="mt-0.5 text-xs opacity-75">{opt.desc}</div>
+                  </button>
+                ))}
+              </div>
             </div>
 
             {/* Theme */}

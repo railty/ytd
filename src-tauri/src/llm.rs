@@ -12,10 +12,10 @@ use rig_core::streaming::{Item, StreamEvent};
 use serde::Serialize;
 use std::path::Path;
 use std::sync::Arc;
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot};
 use uuid::Uuid;
 
-const MAX_TOOL_ROUNDS: usize = 12;
+const MAX_TOOL_ROUNDS: usize = 20;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "event", content = "data", rename_all = "camelCase")]
@@ -27,6 +27,12 @@ pub enum StreamChunk {
         id: String,
         name: String,
         arguments: String,
+    },
+    ToolProgress {
+        id: String,
+        name: String,
+        percent: Option<f64>,
+        label: Option<String>,
     },
     ToolResult {
         id: String,
@@ -175,11 +181,14 @@ pub async fn stream_chat_completion(
 
     let mut full_text = String::new();
     let mut cancelled = false;
+    let mut ran_any_tool = false;
+    let mut pending_tool_results = false;
 
     // First round prompt is the user's message; subsequent rounds append assistant tool calls + tool results
     let mut next_turn_message = Message::user(user_prompt.to_string());
 
     for round in 0..MAX_TOOL_ROUNDS {
+        pending_tool_results = false;
         let mut request = CompletionRequest::new(next_turn_message.clone());
         if !conversation.is_empty() {
             request = request.messages(conversation.clone());
@@ -218,8 +227,16 @@ pub async fn stream_chat_completion(
                             }
                         }
                         Some(Ok(Item::Event(StreamEvent::End { content, .. }))) => {
-                            if let AssistantContent::ToolCall(ref tc) = content {
-                                tool_calls.push(tc.clone());
+                            match content {
+                                AssistantContent::ToolCall(ref tc) => {
+                                    tool_calls.push(tc.clone());
+                                }
+                                AssistantContent::Text(ref t) if round_text.is_empty() && !t.text.is_empty() => {
+                                    round_text.push_str(&t.text);
+                                    full_text.push_str(&t.text);
+                                    emit(StreamChunk::Delta { text: t.text.clone() });
+                                }
+                                _ => {}
                             }
                             assistant_blocks.push(content);
                         }
@@ -237,8 +254,10 @@ pub async fn stream_chat_completion(
             break;
         }
 
+        ran_any_tool = true;
+
         // Persist the turn that just happened into our in-flight conversation history
-        conversation.push(Arc::new(next_turn_message));
+        conversation.push(Arc::new(next_turn_message.clone()));
         if assistant_blocks.is_empty() && !round_text.is_empty() {
             assistant_blocks.push(AssistantContent::text(round_text));
         }
@@ -315,20 +334,49 @@ pub async fn stream_chat_completion(
                     true,
                 )
             } else {
+                let (progress_tx, mut progress_rx) = mpsc::unbounded_channel();
                 let exec_fut = tools::execute_workspace_tool(
                     &tool_name,
                     &tc.function.arguments,
                     &tool_ctx,
+                    Some(progress_tx),
                 );
-                tokio::select! {
-                    _ = &mut cancel_rx => {
-                        cancelled = true;
-                        break;
+                tokio::pin!(exec_fut);
+
+                let exec_result = loop {
+                    tokio::select! {
+                        _ = &mut cancel_rx => {
+                            cancelled = true;
+                            break None;
+                        }
+                        maybe_progress = progress_rx.recv() => {
+                            if let Some(update) = maybe_progress {
+                                emit(StreamChunk::ToolProgress {
+                                    id: call_ui_id.clone(),
+                                    name: tool_name.clone(),
+                                    percent: update.percent,
+                                    label: update.label,
+                                });
+                            }
+                        }
+                        res = &mut exec_fut => {
+                            while let Ok(update) = progress_rx.try_recv() {
+                                emit(StreamChunk::ToolProgress {
+                                    id: call_ui_id.clone(),
+                                    name: tool_name.clone(),
+                                    percent: update.percent,
+                                    label: update.label,
+                                });
+                            }
+                            break Some(res);
+                        }
                     }
-                    res = exec_fut => match res {
-                        Ok(out) => (out, false),
-                        Err(err) => (err, true),
-                    }
+                };
+
+                match exec_result {
+                    Some(Ok(out)) => (out, false),
+                    Some(Err(err)) => (err, true),
+                    None => break,
                 }
             };
 
@@ -352,6 +400,64 @@ pub async fn stream_chat_completion(
         }
 
         next_turn_message = Message::tool_results(tool_results);
+        pending_tool_results = true;
+    }
+
+    // If tool rounds exhausted or the model finished tool calls with empty text,
+    // run one final no-tools turn so the user always receives a written summary/response.
+    if !cancelled && ran_any_tool && (pending_tool_results || full_text.trim().is_empty()) {
+        let final_turn_message = if pending_tool_results {
+            next_turn_message
+        } else {
+            Message::user(
+                "Please provide a clear final response to the user based on the tool results above."
+                    .to_string(),
+            )
+        };
+
+        let mut request = CompletionRequest::new(final_turn_message);
+        if !conversation.is_empty() {
+            request = request.messages(conversation);
+        }
+
+        let mut stream = model
+            .stream(request)
+            .map_err(|e| format!("Failed to start final LLM stream: {e}"))?;
+
+        let mut round_text = String::new();
+        loop {
+            tokio::select! {
+                _ = &mut cancel_rx => {
+                    cancelled = true;
+                    break;
+                }
+                next_item = stream.next() => {
+                    match next_item {
+                        Some(Ok(Item::Event(StreamEvent::Text { text, .. }))) => {
+                            if !text.is_empty() {
+                                round_text.push_str(&text);
+                                full_text.push_str(&text);
+                                emit(StreamChunk::Delta { text });
+                            }
+                        }
+                        Some(Ok(Item::Event(StreamEvent::End { content, .. }))) => {
+                            if let AssistantContent::Text(ref t) = content {
+                                if round_text.is_empty() && !t.text.is_empty() {
+                                    round_text.push_str(&t.text);
+                                    full_text.push_str(&t.text);
+                                    emit(StreamChunk::Delta { text: t.text.clone() });
+                                }
+                            }
+                        }
+                        Some(Ok(_)) => {}
+                        Some(Err(e)) => {
+                            return Err(format!("LLM stream error: {e}"));
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }
     }
 
     Ok((full_text, cancelled))

@@ -25,6 +25,9 @@ pub struct AppSettings {
     pub system_prompt: String,
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// "basic" | "advance"
+    #[serde(default = "default_mode")]
+    pub mode: String,
     #[serde(default)]
     pub workspace_path: String,
     /// "ask" | "allowlist" | "always_allow"
@@ -52,6 +55,10 @@ fn default_system_prompt() -> String {
 
 fn default_theme() -> String {
     "dark".to_string()
+}
+
+fn default_mode() -> String {
+    "basic".to_string()
 }
 
 fn default_powershell_approval_mode() -> String {
@@ -115,6 +122,7 @@ impl Default for AppSettings {
             model_name: default_model_name(),
             system_prompt: default_system_prompt(),
             theme: default_theme(),
+            mode: default_mode(),
             workspace_path: String::new(),
             powershell_approval_mode: default_powershell_approval_mode(),
             powershell_allowlist: default_powershell_allowlist(),
@@ -142,11 +150,19 @@ pub fn load_settings(app: &AppHandle) -> Result<AppSettings, String> {
     } else {
         let raw = fs::read_to_string(&path)
             .map_err(|e| format!("Failed to read settings file: {e}"))?;
-        if !raw.contains("powershellTimeoutSecs") || !raw.contains("dependencies") {
+        if !raw.contains("powershellTimeoutSecs")
+            || !raw.contains("dependencies")
+            || !raw.contains("\"mode\"")
+        {
             needs_save = true;
         }
         serde_json::from_str(&raw).unwrap_or_default()
     };
+
+    if !matches!(settings.mode.as_str(), "basic" | "advance") {
+        settings.mode = default_mode();
+        needs_save = true;
+    }
 
     if settings.workspace_path.trim().is_empty() {
         if let Ok(default_ws) = workspace::default_workspace_dir(app) {
@@ -184,6 +200,9 @@ pub fn save_settings(app: &AppHandle, settings: &AppSettings) -> Result<(), Stri
         if let Ok(default_ws) = workspace::default_workspace_dir(app) {
             to_save.workspace_path = default_ws.to_string_lossy().to_string();
         }
+    }
+    if !matches!(to_save.mode.as_str(), "basic" | "advance") {
+        to_save.mode = default_mode();
     }
     if !matches!(
         to_save.powershell_approval_mode.as_str(),
