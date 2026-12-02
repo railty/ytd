@@ -5,12 +5,14 @@ import {
   Moon,
   PanelLeft,
   Plus,
+  RefreshCw,
   Settings,
   Sparkles,
   Sun,
 } from "lucide-react";
 import { api } from "../api";
 import { useAppStore } from "../store/useAppStore";
+import { useUpdaterStore } from "../store/useUpdaterStore";
 
 export function Header() {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -24,6 +26,8 @@ export function Header() {
   const toggleTheme = useAppStore((s) => s.toggleTheme);
   const settings = useAppStore((s) => s.settings);
   const isStreaming = useAppStore((s) => s.isStreaming);
+  const updateStatus = useUpdaterStore((s) => s.status);
+  const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
 
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
@@ -113,6 +117,28 @@ export function Header() {
               >
                 <Settings className="h-4 w-4" />
                 Settings
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setView("settings");
+                  void checkForUpdates(false);
+                }}
+                className="flex w-full items-center justify-between gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <span className="flex items-center gap-2.5">
+                  <RefreshCw
+                    className={`h-4 w-4 text-zinc-500 dark:text-zinc-400 ${
+                      updateStatus === "checking" ? "animate-spin" : ""
+                    }`}
+                  />
+                  Check for Updates
+                </span>
+                {updateStatus === "available" && (
+                  <span className="h-2 w-2 rounded-full bg-indigo-500" />
+                )}
               </button>
 
               <div className="my-1.5 border-t border-zinc-200 dark:border-zinc-800" />

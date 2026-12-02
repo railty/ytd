@@ -3,12 +3,14 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   ArrowLeft,
   CheckCircle2,
+  Download,
   Eye,
   EyeOff,
   FolderOpen,
   FolderSearch,
   Loader2,
   Moon,
+  RefreshCw,
   Save,
   ShieldCheck,
   Sun,
@@ -17,6 +19,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { useAppStore } from "../store/useAppStore";
+import { useUpdaterStore } from "../store/useUpdaterStore";
 import type { AppSettings, PowerShellApprovalMode } from "../types";
 
 const ENDPOINT_PRESETS = [
@@ -52,6 +55,14 @@ export function SettingsView() {
   const revokeSessionPowershellApproval = useAppStore(
     (s) => s.revokeSessionPowershellApproval,
   );
+  const currentVersion = useUpdaterStore((s) => s.currentVersion);
+  const updateStatus = useUpdaterStore((s) => s.status);
+  const availableVersion = useUpdaterStore((s) => s.availableVersion);
+  const releaseNotes = useUpdaterStore((s) => s.releaseNotes);
+  const updateProgress = useUpdaterStore((s) => s.progress);
+  const updateError = useUpdaterStore((s) => s.error);
+  const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
+  const installUpdate = useUpdaterStore((s) => s.installUpdate);
 
   const [form, setForm] = useState<AppSettings>(settings);
   const [allowlistText, setAllowlistText] = useState(
@@ -533,6 +544,95 @@ export function SettingsView() {
               </div>
             </div>
           </form>
+        </div>
+
+        {/* App Updates Card */}
+        <div className="mt-5 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/60">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                App Updates
+              </h3>
+              <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                Current version:{" "}
+                <span className="font-mono text-zinc-700 dark:text-zinc-300">
+                  v{currentVersion || "0.1.0"}
+                </span>
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {updateStatus === "available" && (
+                <button
+                  type="button"
+                  onClick={() => void installUpdate()}
+                  className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition-colors hover:bg-indigo-500"
+                >
+                  <Download className="h-4 w-4" />
+                  Install v{availableVersion}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={
+                  updateStatus === "checking" || updateStatus === "downloading"
+                }
+                onClick={() => void checkForUpdates(false)}
+                className="inline-flex items-center gap-2 rounded-xl border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+              >
+                <RefreshCw
+                  className={`h-4 w-4 ${
+                    updateStatus === "checking" ? "animate-spin" : ""
+                  }`}
+                />
+                {updateStatus === "checking"
+                  ? "Checking…"
+                  : "Check for Updates"}
+              </button>
+            </div>
+          </div>
+
+          {updateStatus === "up_to_date" && (
+            <div className="mt-3 flex items-center gap-2 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+              <CheckCircle2 className="h-4 w-4" />
+              You&apos;re up to date!
+            </div>
+          )}
+
+          {updateStatus === "available" && (
+            <div className="mt-3 rounded-xl border border-indigo-200 bg-indigo-50 p-3 text-xs text-indigo-800 dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-200">
+              <div className="font-semibold">
+                Version v{availableVersion} is ready to install.
+              </div>
+              {releaseNotes && (
+                <p className="mt-1 whitespace-pre-wrap opacity-90">
+                  {releaseNotes}
+                </p>
+              )}
+            </div>
+          )}
+
+          {updateStatus === "downloading" && (
+            <div className="mt-3 space-y-1.5">
+              <div className="flex justify-between text-xs text-zinc-600 dark:text-zinc-300">
+                <span>Downloading v{availableVersion}…</span>
+                <span className="font-mono">{updateProgress}%</span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+                <div
+                  className="h-full bg-indigo-600 transition-all"
+                  style={{ width: `${updateProgress}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {updateStatus === "error" && updateError && (
+            <div className="mt-3 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
+              <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span className="break-words">{updateError}</span>
+            </div>
+          )}
         </div>
       </div>
     </div>
