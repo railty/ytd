@@ -1,6 +1,43 @@
 export type ThemeMode = "dark" | "light";
 export type PowerShellApprovalMode = "ask" | "allowlist" | "always_allow";
 
+export interface DependencySpec {
+  name: string;
+  url: string;
+  executables: string[];
+}
+
+export interface DependenciesStatus {
+  binDir: string;
+  total: number;
+  installed: number;
+  allInstalled: boolean;
+  missing: string[];
+}
+
+export type DepSyncEvent =
+  | { event: "checking"; data: { name: string; index: number; total: number } }
+  | { event: "upToDate"; data: { name: string; index: number; total: number } }
+  | {
+      event: "downloading";
+      data: { name: string; index: number; total: number; percent: number };
+    }
+  | {
+      event: "extracting";
+      data: { name: string; index: number; total: number };
+    }
+  | {
+      event: "completedItem";
+      data: { name: string; index: number; total: number };
+    };
+
+export interface DepSyncSummary {
+  updated: number;
+  skipped: number;
+  total: number;
+  status: DependenciesStatus;
+}
+
 export interface AppSettings {
   llmUrl: string;
   apiKey: string;
@@ -10,6 +47,8 @@ export interface AppSettings {
   workspacePath: string;
   powershellApprovalMode: PowerShellApprovalMode;
   powershellAllowlist: string[];
+  powershellTimeoutSecs: number;
+  dependencies: DependencySpec[];
 }
 
 export interface Conversation {

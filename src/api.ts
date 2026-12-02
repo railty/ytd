@@ -3,6 +3,9 @@ import type {
   AppSettings,
   ChatMessage,
   Conversation,
+  DependenciesStatus,
+  DepSyncEvent,
+  DepSyncSummary,
   StreamChunk,
 } from "./types";
 
@@ -27,6 +30,18 @@ export const api = {
 
   testConnection(testSettings: AppSettings): Promise<string> {
     return invoke<string>("test_connection", { testSettings });
+  },
+
+  getDependenciesStatus(): Promise<DependenciesStatus> {
+    return invoke<DependenciesStatus>("get_dependencies_status");
+  },
+
+  syncDependencies(
+    onEvent: (evt: DepSyncEvent) => void,
+  ): Promise<DepSyncSummary> {
+    const channel = new Channel<DepSyncEvent>();
+    channel.onmessage = onEvent;
+    return invoke<DepSyncSummary>("sync_dependencies", { onEvent: channel });
   },
 
   listConversations(): Promise<Conversation[]> {
@@ -65,11 +80,16 @@ export const api = {
     id: string,
     approved: boolean,
     allowSession = false,
+    alwaysAllowPrefixes?: string[],
   ): Promise<boolean> {
     return invoke<boolean>("respond_tool_approval", {
       id,
       approved,
       allowSession,
+      alwaysAllowPrefixes:
+        alwaysAllowPrefixes && alwaysAllowPrefixes.length > 0
+          ? alwaysAllowPrefixes
+          : null,
     });
   },
 

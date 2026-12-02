@@ -1,10 +1,13 @@
 mod db;
+mod deps;
 mod llm;
 mod settings;
+mod skills;
 mod tools;
 mod workspace;
 
 use db::{ChatMessage, Conversation, Database};
+use deps::{DepSyncEvent, DepSyncSummary, DependenciesStatus};
 use llm::{GenerationState, StreamChunk};
 use settings::AppSettings;
 use tauri::ipc::Channel;
@@ -48,6 +51,22 @@ async fn test_connection(test_settings: AppSettings) -> Result<String, String> {
 }
 
 #[tauri::command]
+fn get_dependencies_status(app: AppHandle) -> Result<DependenciesStatus, String> {
+    deps::get_status(&app)
+}
+
+#[tauri::command]
+async fn sync_dependencies(
+    app: AppHandle,
+    on_event: Channel<DepSyncEvent>,
+) -> Result<DepSyncSummary, String> {
+    deps::sync_dependencies(&app, |evt| {
+        let _ = on_event.send(evt);
+    })
+    .await
+}
+
+#[tauri::command]
 fn list_conversations(db: State<'_, Database>) -> Result<Vec<Conversation>, String> {
     db.list_conversations()
 }
@@ -79,9 +98,15 @@ async fn respond_tool_approval(
     id: String,
     approved: bool,
     allow_session: Option<bool>,
+    always_allow_prefixes: Option<Vec<String>>,
 ) -> Result<bool, String> {
     Ok(approval_state
-        .respond(&id, approved, allow_session.unwrap_or(false))
+        .respond(
+            &id,
+            approved,
+            allow_session.unwrap_or(false),
+            always_allow_prefixes,
+        )
         .await)
 }
 
@@ -140,6 +165,8 @@ async fn send_message(
 
     let current_settings = settings::load_settings(&app)?;
     let workspace_root = workspace::ensure_workspace_dir(&app, &current_settings.workspace_path)?;
+    let app_skills_dir = skills::app_skills_dir(&app)?;
+    let bin_dir = deps::bin_dir(&app)?;
     let prior_history = db.get_messages(&conversation_id)?;
 
     if prior_history.is_empty() {
@@ -156,6 +183,8 @@ async fn send_message(
         &prior_history,
         trimmed_prompt,
         &workspace_root,
+        &app_skills_dir,
+        &bin_dir,
         &approval_state,
         cancel_rx,
         |chunk| {
@@ -206,6 +235,8 @@ pub fn run() {
         .setup(|app| {
             let database = Database::init(app.handle())
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+            let _ = skills::seed_default_skills(app.handle());
+            let _ = deps::bin_dir(app.handle());
             app.manage(database);
             app.manage(GenerationState::default());
             app.manage(ToolApprovalState::default());
@@ -217,6 +248,8 @@ pub fn run() {
             get_default_workspace,
             open_workspace,
             test_connection,
+            get_dependencies_status,
+            sync_dependencies,
             list_conversations,
             create_conversation,
             delete_conversation,

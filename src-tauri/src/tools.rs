@@ -1,4 +1,4 @@
-use crate::workspace;
+use crate::{skills, workspace};
 use futures::StreamExt;
 use rig_core::completion::ToolDefinition;
 use rig_core::message::ToolName;
@@ -14,12 +14,19 @@ use tokio::sync::{Mutex, oneshot};
 const MAX_READ_BYTES: usize = 200_000;
 const MAX_DOWNLOAD_BYTES: usize = 100 * 1024 * 1024; // 100 MB
 const MAX_SHELL_OUTPUT_CHARS: usize = 24_000;
-const SHELL_TIMEOUT_SECS: u64 = 60;
+
+pub struct ToolContext<'a> {
+    pub workspace_root: &'a Path,
+    pub app_skills_dir: &'a Path,
+    pub bin_dir: &'a Path,
+    pub powershell_timeout_secs: u64,
+}
 
 #[derive(Default)]
 pub struct ToolApprovalState {
     pending: Mutex<HashMap<String, oneshot::Sender<bool>>>,
     session_allow_all: Mutex<bool>,
+    extra_allowlist: Mutex<Vec<String>>,
 }
 
 impl ToolApprovalState {
@@ -30,10 +37,29 @@ impl ToolApprovalState {
         rx
     }
 
-    pub async fn respond(&self, id: &str, approved: bool, allow_session: bool) -> bool {
+    pub async fn respond(
+        &self,
+        id: &str,
+        approved: bool,
+        allow_session: bool,
+        always_allow_prefixes: Option<Vec<String>>,
+    ) -> bool {
         if approved && allow_session {
             let mut session = self.session_allow_all.lock().await;
             *session = true;
+        }
+        if approved {
+            if let Some(prefixes) = always_allow_prefixes {
+                let mut extra = self.extra_allowlist.lock().await;
+                for prefix in prefixes {
+                    let trimmed = prefix.trim().to_string();
+                    if !trimmed.is_empty()
+                        && !extra.iter().any(|e| e.eq_ignore_ascii_case(&trimmed))
+                    {
+                        extra.push(trimmed);
+                    }
+                }
+            }
         }
         let mut guard = self.pending.lock().await;
         if let Some(tx) = guard.remove(id) {
@@ -42,6 +68,25 @@ impl ToolApprovalState {
         } else {
             false
         }
+    }
+
+    pub async fn is_allowlisted_with_extra(
+        &self,
+        command: &str,
+        base_allowlist: &[String],
+    ) -> bool {
+        let extra = self.extra_allowlist.lock().await;
+        if extra.is_empty() {
+            return is_command_allowlisted(command, base_allowlist);
+        }
+        let mut combined = Vec::with_capacity(base_allowlist.len() + extra.len());
+        combined.extend_from_slice(base_allowlist);
+        combined.extend_from_slice(&extra);
+        is_command_allowlisted(command, &combined)
+    }
+
+    pub async fn has_extra_allowlist(&self) -> bool {
+        !self.extra_allowlist.lock().await.is_empty()
     }
 
     pub async fn is_session_allowed(&self) -> bool {
@@ -61,21 +106,47 @@ impl ToolApprovalState {
     }
 }
 
-/// Checks if a PowerShell command matches a user-configured safe prefix allowlist.
-/// Blocks command chaining, pipes, redirection, subexpressions, and multiline scripts
-/// so chained destructive commands can never bypass the allowlist.
-pub fn is_command_allowlisted(command: &str, allowlist: &[String]) -> bool {
-    let trimmed = command.trim();
-    if trimmed.is_empty() {
-        return false;
+/// Splits a PowerShell pipeline on `|` outside single/double quotes.
+/// Returns `None` if quotes are unclosed or any stage is empty.
+fn split_pipeline_stages(command: &str) -> Option<Vec<&str>> {
+    let mut stages = Vec::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut start = 0usize;
+
+    for (idx, ch) in command.char_indices() {
+        match ch {
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            '|' if !in_single && !in_double => {
+                let seg = command[start..idx].trim();
+                if seg.is_empty() {
+                    return None;
+                }
+                stages.push(seg);
+                start = idx + 1;
+            }
+            _ => {}
+        }
     }
 
-    const DISALLOWED_TOKENS: [&str; 10] = [";", "|", "&", ">", "<", "`", "$(", "\n", "\r", "%{"];
-    if DISALLOWED_TOKENS.iter().any(|tok| trimmed.contains(tok)) {
-        return false;
+    if in_single || in_double {
+        return None;
     }
 
-    let lower_cmd = trimmed.to_ascii_lowercase();
+    let last = command[start..].trim();
+    if last.is_empty() {
+        return None;
+    }
+    stages.push(last);
+    Some(stages)
+}
+
+fn is_single_stage_allowlisted(stage: &str, allowlist: &[String]) -> bool {
+    let lower_cmd = stage.trim().to_ascii_lowercase();
+    if lower_cmd.is_empty() {
+        return false;
+    }
     for entry in allowlist {
         let prefix = entry.trim().to_ascii_lowercase();
         if prefix.is_empty() {
@@ -91,6 +162,29 @@ pub fn is_command_allowlisted(command: &str, allowlist: &[String]) -> bool {
         }
     }
     false
+}
+
+/// Checks if a PowerShell command (or every stage of a `|` pipeline) matches a
+/// user-configured safe prefix allowlist. Blocks command chaining, redirection,
+/// subexpressions, and multiline scripts so destructive commands can never bypass it.
+pub fn is_command_allowlisted(command: &str, allowlist: &[String]) -> bool {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    const DISALLOWED_TOKENS: [&str; 10] = [";", "||", "&", ">", "<", "`", "$(", "\n", "\r", "%{"];
+    if DISALLOWED_TOKENS.iter().any(|tok| trimmed.contains(tok)) {
+        return false;
+    }
+
+    let Some(stages) = split_pipeline_stages(trimmed) else {
+        return false;
+    };
+
+    stages
+        .iter()
+        .all(|stage| is_single_stage_allowlisted(stage, allowlist))
 }
 
 fn tool_def(name: &str, description: &str, parameters: Value) -> Arc<ToolDefinition> {
@@ -200,6 +294,20 @@ pub fn workspace_tool_definitions() -> Vec<Arc<ToolDefinition>> {
                 "required": ["command"]
             }),
         ),
+        tool_def(
+            "load_skill",
+            "Load the full Markdown instructions (SKILL.md) for an available skill by name. Call this before using a skill listed in Available Skills.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "The exact name of the skill to load (e.g. 'ffmpeg')."
+                    }
+                },
+                "required": ["name"]
+            }),
+        ),
     ]
 }
 
@@ -209,11 +317,20 @@ fn get_str<'a>(args: &'a Map<String, Value>, key: &str) -> Result<&'a str, Strin
         .ok_or_else(|| format!("Missing required string argument '{key}'"))
 }
 
+fn build_augmented_path(bin_dir: &Path) -> std::ffi::OsString {
+    let mut paths = vec![bin_dir.to_path_buf()];
+    if let Some(existing) = std::env::var_os("PATH") {
+        paths.extend(std::env::split_paths(&existing));
+    }
+    std::env::join_paths(paths).unwrap_or_else(|_| bin_dir.as_os_str().to_os_string())
+}
+
 pub async fn execute_workspace_tool(
     name: &str,
     args: &Map<String, Value>,
-    workspace_root: &Path,
+    ctx: &ToolContext<'_>,
 ) -> Result<String, String> {
+    let workspace_root = ctx.workspace_root;
     match name {
         "list_directory" => {
             let rel = args.get("path").and_then(Value::as_str).unwrap_or(".");
@@ -405,15 +522,19 @@ pub async fn execute_workspace_tool(
 
         "run_powershell" => {
             let command = get_str(args, "command")?;
+            let timeout_secs = ctx.powershell_timeout_secs.clamp(5, 3600);
+            let augmented_path = build_augmented_path(ctx.bin_dir);
             let child = Command::new("powershell")
                 .args(["-NoProfile", "-NonInteractive", "-Command", command])
                 .current_dir(workspace_root)
+                .env("PATH", augmented_path)
+                .env("YTD_BIN_DIR", ctx.bin_dir)
                 .output();
 
-            let output = tokio::time::timeout(Duration::from_secs(SHELL_TIMEOUT_SECS), child)
+            let output = tokio::time::timeout(Duration::from_secs(timeout_secs), child)
                 .await
                 .map_err(|_| {
-                    format!("PowerShell command timed out after {SHELL_TIMEOUT_SECS} seconds.")
+                    format!("PowerShell command timed out after {timeout_secs} seconds.")
                 })?
                 .map_err(|e| format!("Failed to execute PowerShell: {e}"))?;
 
@@ -437,6 +558,11 @@ pub async fn execute_workspace_tool(
             }
 
             Ok(result)
+        }
+
+        "load_skill" => {
+            let skill_name = get_str(args, "name")?;
+            skills::load_skill_content(ctx.app_skills_dir, workspace_root, skill_name)
         }
 
         other => Err(format!("Unknown tool: '{other}'")),

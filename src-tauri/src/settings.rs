@@ -6,6 +6,14 @@ use tauri::{AppHandle, Manager};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DependencySpec {
+    pub name: String,
+    pub url: String,
+    pub executables: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     #[serde(default = "default_llm_url")]
     pub llm_url: String,
@@ -24,6 +32,10 @@ pub struct AppSettings {
     pub powershell_approval_mode: String,
     #[serde(default = "default_powershell_allowlist")]
     pub powershell_allowlist: Vec<String>,
+    #[serde(default = "default_powershell_timeout_secs")]
+    pub powershell_timeout_secs: u64,
+    #[serde(default = "default_dependencies")]
+    pub dependencies: Vec<DependencySpec>,
 }
 
 fn default_llm_url() -> String {
@@ -35,7 +47,7 @@ fn default_model_name() -> String {
 }
 
 fn default_system_prompt() -> String {
-    "You are a helpful AI assistant.".to_string()
+    String::new()
 }
 
 fn default_theme() -> String {
@@ -55,6 +67,11 @@ pub fn default_powershell_allowlist() -> Vec<String> {
         "Get-Location",
         "pwd",
         "Select-String",
+        "Select-Object",
+        "Format-Table",
+        "Format-List",
+        "Sort-Object",
+        "Measure-Object",
         "Test-Path",
         "git status",
         "git log",
@@ -64,6 +81,30 @@ pub fn default_powershell_allowlist() -> Vec<String> {
     .into_iter()
     .map(String::from)
     .collect()
+}
+
+pub fn default_powershell_timeout_secs() -> u64 {
+    300
+}
+
+pub fn default_dependencies() -> Vec<DependencySpec> {
+    vec![
+        DependencySpec {
+            name: "ffmpeg".to_string(),
+            url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip".to_string(),
+            executables: vec!["ffmpeg.exe".to_string(), "ffprobe.exe".to_string()],
+        },
+        DependencySpec {
+            name: "yt-dlp".to_string(),
+            url: "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe".to_string(),
+            executables: vec!["yt-dlp.exe".to_string()],
+        },
+        DependencySpec {
+            name: "deno".to_string(),
+            url: "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip".to_string(),
+            executables: vec!["deno.exe".to_string()],
+        },
+    ]
 }
 
 impl Default for AppSettings {
@@ -77,6 +118,8 @@ impl Default for AppSettings {
             workspace_path: String::new(),
             powershell_approval_mode: default_powershell_approval_mode(),
             powershell_allowlist: default_powershell_allowlist(),
+            powershell_timeout_secs: default_powershell_timeout_secs(),
+            dependencies: default_dependencies(),
         }
     }
 }
@@ -93,15 +136,18 @@ fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
 
 pub fn load_settings(app: &AppHandle) -> Result<AppSettings, String> {
     let path = settings_path(app)?;
+    let mut needs_save = !path.exists();
     let mut settings = if !path.exists() {
         AppSettings::default()
     } else {
         let raw = fs::read_to_string(&path)
             .map_err(|e| format!("Failed to read settings file: {e}"))?;
+        if !raw.contains("powershellTimeoutSecs") || !raw.contains("dependencies") {
+            needs_save = true;
+        }
         serde_json::from_str(&raw).unwrap_or_default()
     };
 
-    let mut needs_save = !path.exists();
     if settings.workspace_path.trim().is_empty() {
         if let Ok(default_ws) = workspace::default_workspace_dir(app) {
             settings.workspace_path = default_ws.to_string_lossy().to_string();
@@ -114,6 +160,12 @@ pub fn load_settings(app: &AppHandle) -> Result<AppSettings, String> {
         "ask" | "allowlist" | "always_allow"
     ) {
         settings.powershell_approval_mode = default_powershell_approval_mode();
+        needs_save = true;
+    }
+
+    let clamped_timeout = settings.powershell_timeout_secs.clamp(5, 3600);
+    if clamped_timeout != settings.powershell_timeout_secs {
+        settings.powershell_timeout_secs = clamped_timeout;
         needs_save = true;
     }
 
@@ -139,6 +191,7 @@ pub fn save_settings(app: &AppHandle, settings: &AppSettings) -> Result<(), Stri
     ) {
         to_save.powershell_approval_mode = default_powershell_approval_mode();
     }
+    to_save.powershell_timeout_secs = to_save.powershell_timeout_secs.clamp(5, 3600);
     to_save.powershell_allowlist = to_save
         .powershell_allowlist
         .into_iter()

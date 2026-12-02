@@ -1,6 +1,7 @@
 use crate::db::ChatMessage;
 use crate::settings::AppSettings;
-use crate::tools::{self, ToolApprovalState};
+use crate::skills;
+use crate::tools::{self, ToolApprovalState, ToolContext};
 use futures::StreamExt;
 use rig_core::completion::{
     AssistantContent, AssistantMessage, CompletionRequest, Message,
@@ -104,17 +105,36 @@ fn build_openai_client(
     Ok(OpenAIConfig::new(api_key).with_base_url(base_url).client())
 }
 
-fn build_system_prompt(settings: &AppSettings, workspace_root: &Path) -> String {
-    let base = settings.system_prompt.trim();
+const CORE_APP_PROMPT: &str = "You are YTD AI, a focused assistant for video/audio downloading and media processing (yt-dlp and ffmpeg). Only answer questions and perform tasks related to downloading, inspecting, converting, editing, or managing audio/video media (such as yt-dlp, ffmpeg, ffprobe, subtitles, playlists, and workspace media files). Do not answer any questions not related to video downloading and transforming (yt-dlp and ffmpeg related); politely decline off-topic requests and remind the user what you can help with.";
+
+fn build_system_prompt(
+    settings: &AppSettings,
+    workspace_root: &Path,
+    app_skills_dir: &Path,
+) -> String {
     let ws = workspace_root.display();
     let workspace_note = format!(
-        "You have workspace tools (`list_directory`, `read_file`, `write_file`, `delete_file`, `download_file`, `run_powershell`) strictly scoped to the user's workspace folder: `{ws}`. Always use relative paths inside this workspace folder (e.g. `.`, `notes.txt`, `downloads/file.csv`). Never attempt to access paths outside the workspace."
+        "You have workspace tools (`list_directory`, `read_file`, `write_file`, `delete_file`, `download_file`, `run_powershell`, `load_skill`) strictly scoped to the user's workspace folder: `{ws}`. Always use relative paths inside this workspace folder (e.g. `.`, `downloads/video.mp4`). Never attempt to access paths outside the workspace."
     );
-    if base.is_empty() {
-        workspace_note
+
+    let discovered = skills::discover_skills(app_skills_dir, workspace_root);
+    let skills_section = skills::format_skills_prompt_section(&discovered);
+
+    let custom = settings.system_prompt.trim();
+    let custom_section = if custom.is_empty() || custom == "You are a helpful AI assistant." {
+        String::new()
     } else {
-        format!("{base}\n\n{workspace_note}")
+        format!("Additional user preferences (must still stay within the video downloading and media processing scope):\n{custom}")
+    };
+
+    let mut sections: Vec<&str> = vec![CORE_APP_PROMPT, &workspace_note];
+    if !skills_section.is_empty() {
+        sections.push(&skills_section);
     }
+    if !custom_section.is_empty() {
+        sections.push(&custom_section);
+    }
+    sections.join("\n\n")
 }
 
 pub async fn stream_chat_completion(
@@ -122,6 +142,8 @@ pub async fn stream_chat_completion(
     history: &[ChatMessage],
     user_prompt: &str,
     workspace_root: &Path,
+    app_skills_dir: &Path,
+    bin_dir: &Path,
     approval_state: &ToolApprovalState,
     mut cancel_rx: oneshot::Receiver<()>,
     mut emit: impl FnMut(StreamChunk),
@@ -129,7 +151,13 @@ pub async fn stream_chat_completion(
     let client = build_openai_client(settings)?;
     let model = client.chat(settings.model_name.trim());
     let tool_defs = tools::workspace_tool_definitions();
-    let system_prompt = build_system_prompt(settings, workspace_root);
+    let system_prompt = build_system_prompt(settings, workspace_root, app_skills_dir);
+    let tool_ctx = ToolContext {
+        workspace_root,
+        app_skills_dir,
+        bin_dir,
+        powershell_timeout_secs: settings.powershell_timeout_secs,
+    };
 
     let mut conversation: Vec<Arc<Message>> = Vec::with_capacity(history.len() + 4);
     conversation.push(Arc::new(Message::system(system_prompt)));
@@ -244,13 +272,17 @@ pub async fn stream_chat_completion(
                     .unwrap_or("")
                     .to_string();
 
+                let allowlist_enabled = settings.powershell_approval_mode == "allowlist"
+                    || approval_state.has_extra_allowlist().await;
                 let auto_approved = settings.powershell_approval_mode == "always_allow"
                     || approval_state.is_session_allowed().await
-                    || (settings.powershell_approval_mode == "allowlist"
-                        && tools::is_command_allowlisted(
-                            &cmd_preview,
-                            &settings.powershell_allowlist,
-                        ));
+                    || (allowlist_enabled
+                        && approval_state
+                            .is_allowlisted_with_extra(
+                                &cmd_preview,
+                                &settings.powershell_allowlist,
+                            )
+                            .await);
 
                 if !auto_approved {
                     let approval_rx = approval_state.register(call_ui_id.clone()).await;
@@ -286,7 +318,7 @@ pub async fn stream_chat_completion(
                 let exec_fut = tools::execute_workspace_tool(
                     &tool_name,
                     &tc.function.arguments,
-                    workspace_root,
+                    &tool_ctx,
                 );
                 tokio::select! {
                     _ = &mut cancel_rx => {

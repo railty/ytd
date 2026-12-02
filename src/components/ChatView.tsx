@@ -144,6 +144,80 @@ function CopyMessageButton({ text }: { text: string }) {
   );
 }
 
+function splitPipelineStages(command: string): string[] | null {
+  const stages: string[] = [];
+  let inSingle = false;
+  let inDouble = false;
+  let start = 0;
+
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+    } else if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+    } else if (ch === "|" && !inSingle && !inDouble) {
+      const seg = command.slice(start, i).trim();
+      if (!seg) return null;
+      stages.push(seg);
+      start = i + 1;
+    }
+  }
+
+  if (inSingle || inDouble) return null;
+  const last = command.slice(start).trim();
+  if (!last) return null;
+  stages.push(last);
+  return stages;
+}
+
+function isStageInAllowlist(stage: string, allowlist: string[]): boolean {
+  const lower = stage.trim().toLowerCase();
+  return allowlist.some((entry) => {
+    const prefix = entry.trim().toLowerCase();
+    if (!prefix) return false;
+    return (
+      lower === prefix ||
+      (lower.startsWith(prefix) && /^\s/.test(lower.slice(prefix.length)))
+    );
+  });
+}
+
+function extractAllowlistPrefixes(
+  command: string,
+  allowlist: string[],
+  approvalMode: string,
+): string[] {
+  const trimmed = command.trim();
+  if (!trimmed) return [];
+  const disallowed = [";", "||", "&", ">", "<", "`", "$(", "\n", "\r", "%{"];
+  if (disallowed.some((tok) => trimmed.includes(tok))) {
+    return [];
+  }
+  const stages = splitPipelineStages(trimmed);
+  if (!stages) return [];
+
+  const missing: string[] = [];
+  const all: string[] = [];
+  for (const stage of stages) {
+    const firstToken = stage.split(/\s+/)[0];
+    if (!firstToken) continue;
+    if (!all.some((p) => p.toLowerCase() === firstToken.toLowerCase())) {
+      all.push(firstToken);
+    }
+    if (
+      !isStageInAllowlist(stage, allowlist) &&
+      !missing.some((p) => p.toLowerCase() === firstToken.toLowerCase())
+    ) {
+      missing.push(firstToken);
+    }
+  }
+
+  if (missing.length > 0) return missing;
+  // If every stage is already in allowlist (only prompted because mode is "ask"), offer switching to allowlist
+  return approvalMode === "ask" ? all : [];
+}
+
 export function ChatView() {
   const [input, setInput] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -294,7 +368,19 @@ export function ChatView() {
                       </div>
                     )}
 
-                    {pendingApproval && (
+                    {pendingApproval && (() => {
+                      const allowPrefixes = extractAllowlistPrefixes(
+                        pendingApproval.command,
+                        settings.powershellAllowlist,
+                        settings.powershellApprovalMode,
+                      );
+                      const allowLabel =
+                        allowPrefixes.length === 1
+                          ? `Always Allow "${allowPrefixes[0]}"`
+                          : allowPrefixes.length === 2
+                            ? `Always Allow "${allowPrefixes[0]}", "${allowPrefixes[1]}"`
+                            : `Always Allow (${allowPrefixes.length} commands)`;
+                      return (
                       <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-sm dark:border-amber-500/40 dark:bg-amber-500/10">
                         <div className="flex items-center gap-2 font-medium text-amber-800 dark:text-amber-300">
                           <ShieldAlert className="h-4 w-4 shrink-0" />
@@ -318,6 +404,23 @@ export function ChatView() {
                             <Check className="h-3.5 w-3.5" />
                             Allow Once
                           </button>
+                          {allowPrefixes.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void respondToApproval(
+                                  true,
+                                  false,
+                                  allowPrefixes,
+                                )
+                              }
+                              title={`Add ${allowPrefixes.map((p) => `"${p}"`).join(", ")} to the PowerShell safe allowlist`}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-teal-500"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              {allowLabel}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => void respondToApproval(true, true)}
@@ -336,7 +439,8 @@ export function ChatView() {
                           </button>
                         </div>
                       </div>
-                    )}
+                      );
+                    })()}
 
                     {streamingText ? (
                       <MarkdownRenderer content={streamingText} />

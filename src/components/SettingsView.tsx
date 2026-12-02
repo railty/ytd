@@ -20,7 +20,11 @@ import {
 import { api } from "../api";
 import { useAppStore } from "../store/useAppStore";
 import { useUpdaterStore } from "../store/useUpdaterStore";
-import type { AppSettings, PowerShellApprovalMode } from "../types";
+import type {
+  AppSettings,
+  DependenciesStatus,
+  PowerShellApprovalMode,
+} from "../types";
 
 const ENDPOINT_PRESETS = [
   {
@@ -76,11 +80,75 @@ export function SettingsView() {
     ok: boolean;
     message: string;
   } | null>(null);
+  const [depsStatus, setDepsStatus] = useState<DependenciesStatus | null>(null);
+  const [depsSyncing, setDepsSyncing] = useState(false);
+  const [depsProgressText, setDepsProgressText] = useState<string | null>(null);
+  const [depsProgressPct, setDepsProgressPct] = useState<number | null>(null);
+  const [depsNotice, setDepsNotice] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
 
   useEffect(() => {
     setForm(settings);
     setAllowlistText(settings.powershellAllowlist.join("\n"));
   }, [settings]);
+
+  useEffect(() => {
+    void api
+      .getDependenciesStatus()
+      .then(setDepsStatus)
+      .catch(() => {});
+  }, []);
+
+  const handleSyncDependencies = async () => {
+    setDepsSyncing(true);
+    setDepsNotice(null);
+    setDepsProgressText("Checking dependencies…");
+    setDepsProgressPct(null);
+    try {
+      const summary = await api.syncDependencies((evt) => {
+        if (evt.event === "checking") {
+          setDepsProgressText(
+            `Checking ${evt.data.name} (${evt.data.index}/${evt.data.total})…`,
+          );
+          setDepsProgressPct(null);
+        } else if (evt.event === "upToDate") {
+          setDepsProgressText(
+            `${evt.data.name} is up to date (${evt.data.index}/${evt.data.total})`,
+          );
+          setDepsProgressPct(null);
+        } else if (evt.event === "downloading") {
+          setDepsProgressText(
+            `Downloading ${evt.data.name} (${evt.data.index}/${evt.data.total})…`,
+          );
+          setDepsProgressPct(evt.data.percent);
+        } else if (evt.event === "extracting") {
+          setDepsProgressText(
+            `Extracting ${evt.data.name} (${evt.data.index}/${evt.data.total})…`,
+          );
+          setDepsProgressPct(null);
+        }
+      });
+      setDepsStatus(summary.status);
+      const msg =
+        summary.updated === 0
+          ? "All dependencies are already up to date."
+          : summary.skipped > 0
+            ? `Updated ${summary.updated}, ${summary.skipped} already up to date.`
+            : `Downloaded and updated ${summary.updated} dependencies.`;
+      setDepsNotice({ ok: true, message: msg });
+    } catch (err) {
+      setDepsNotice({
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setDepsSyncing(false);
+      setDepsProgressText(null);
+      setDepsProgressPct(null);
+    }
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -293,13 +361,13 @@ export function SettingsView() {
               />
             </div>
 
-            {/* Optional System Prompt */}
+            {/* Optional Custom Instructions */}
             <div>
               <label
                 htmlFor="system-prompt"
                 className="block text-sm font-medium text-zinc-700 dark:text-zinc-200"
               >
-                System Prompt{" "}
+                Custom Instructions{" "}
                 <span className="font-normal text-zinc-400">(optional)</span>
               </label>
               <textarea
@@ -309,7 +377,7 @@ export function SettingsView() {
                 onChange={(e) =>
                   setForm({ ...form, systemPrompt: e.target.value })
                 }
-                placeholder="You are a helpful AI assistant."
+                placeholder="e.g. Default to 720p MP4, or reply in Chinese."
                 className="mt-1.5 w-full resize-y rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm text-zinc-900 placeholder-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder-zinc-500"
               />
             </div>
@@ -447,8 +515,9 @@ export function SettingsView() {
                     className="mt-1 w-full resize-y rounded-xl border border-zinc-300 bg-white px-3 py-2 font-mono text-xs text-zinc-900 placeholder-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                   <p className="mt-1 text-[11px] text-zinc-400 dark:text-zinc-500">
-                    Commands containing chaining or redirection (<code>;</code>,{" "}
-                    <code>|</code>, <code>&amp;</code>, <code>&gt;</code>,{" "}
+                    Piped commands (<code>|</code>) auto-run only when every
+                    stage is allowlisted. Chaining or redirection (
+                    <code>;</code>, <code>&amp;</code>, <code>&gt;</code>,{" "}
                     <code>$(</code>) always prompt for approval.
                   </p>
                 </div>
@@ -544,6 +613,74 @@ export function SettingsView() {
               </div>
             </div>
           </form>
+        </div>
+
+        {/* Dependencies Card */}
+        <div className="mt-5 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/60">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                Dependencies
+              </h3>
+              <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                {depsStatus
+                  ? depsStatus.allInstalled
+                    ? `All ${depsStatus.total} dependencies ready`
+                    : `${depsStatus.installed}/${depsStatus.total} installed`
+                  : "Managed skill executables"}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              disabled={depsSyncing}
+              onClick={() => void handleSyncDependencies()}
+              className="inline-flex items-center gap-2 rounded-xl border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+            >
+              {depsSyncing ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Download className="h-4 w-4" />
+              )}
+              {depsSyncing ? "Updating…" : "Download / Update Dependencies"}
+            </button>
+          </div>
+
+          {depsSyncing && depsProgressText && (
+            <div className="mt-3 space-y-1.5">
+              <div className="flex justify-between text-xs text-zinc-600 dark:text-zinc-300">
+                <span>{depsProgressText}</span>
+                {depsProgressPct !== null && (
+                  <span className="font-mono">{depsProgressPct}%</span>
+                )}
+              </div>
+              {depsProgressPct !== null && (
+                <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+                  <div
+                    className="h-full bg-indigo-600 transition-all"
+                    style={{ width: `${depsProgressPct}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {depsNotice && !depsSyncing && (
+            <div
+              className={`mt-3 flex items-start gap-2 rounded-xl border px-3 py-2 text-xs ${
+                depsNotice.ok
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+                  : "border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
+              }`}
+            >
+              {depsNotice.ok ? (
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+              ) : (
+                <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              )}
+              <span className="break-words">{depsNotice.message}</span>
+            </div>
+          )}
         </div>
 
         {/* App Updates Card */}

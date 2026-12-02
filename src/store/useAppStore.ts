@@ -15,7 +15,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   llmUrl: "https://api.openai.com/v1",
   apiKey: "",
   modelName: "gpt-4o-mini",
-  systemPrompt: "You are a helpful AI assistant.",
+  systemPrompt: "",
   theme: "dark",
   workspacePath: "",
   powershellApprovalMode: "allowlist",
@@ -27,12 +27,19 @@ const DEFAULT_SETTINGS: AppSettings = {
     "Get-Location",
     "pwd",
     "Select-String",
+    "Select-Object",
+    "Format-Table",
+    "Format-List",
+    "Sort-Object",
+    "Measure-Object",
     "Test-Path",
     "git status",
     "git log",
     "git diff",
     "git branch",
   ],
+  powershellTimeoutSecs: 300,
+  dependencies: [],
 };
 
 function applyThemeClass(theme: ThemeMode) {
@@ -69,7 +76,11 @@ interface AppState {
   createNewChat: () => Promise<void>;
   deleteConversation: (id: string) => Promise<void>;
   sendMessage: (prompt: string) => Promise<void>;
-  respondToApproval: (approved: boolean, allowSession?: boolean) => Promise<void>;
+  respondToApproval: (
+    approved: boolean,
+    allowSession?: boolean,
+    alwaysAllowPrefixes?: string[],
+  ) => Promise<void>;
   revokeSessionPowershellApproval: () => Promise<void>;
   stopGeneration: () => Promise<void>;
   clearError: () => void;
@@ -350,9 +361,45 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  respondToApproval: async (approved, allowSession = false) => {
+  respondToApproval: async (
+    approved,
+    allowSession = false,
+    alwaysAllowPrefixes,
+  ) => {
     const pending = get().pendingApproval;
     if (!pending) return;
+
+    const cleanPrefixes = (alwaysAllowPrefixes ?? [])
+      .map((p) => p.trim())
+      .filter((p) => p.length > 0);
+
+    if (approved && cleanPrefixes.length > 0) {
+      const current = get().settings;
+      const nextAllowlist = [...current.powershellAllowlist];
+      for (const prefix of cleanPrefixes) {
+        const alreadyPresent = nextAllowlist.some(
+          (entry) => entry.trim().toLowerCase() === prefix.toLowerCase(),
+        );
+        if (!alreadyPresent) {
+          nextAllowlist.push(prefix);
+        }
+      }
+      const nextMode =
+        current.powershellApprovalMode === "ask"
+          ? "allowlist"
+          : current.powershellApprovalMode;
+      const updatedSettings: AppSettings = {
+        ...current,
+        powershellApprovalMode: nextMode,
+        powershellAllowlist: nextAllowlist,
+      };
+      try {
+        await get().saveSettings(updatedSettings);
+      } catch {
+        // Still allow this command even if saving settings failed
+      }
+    }
+
     set((s) => ({
       pendingApproval: null,
       sessionPowershellApproved:
@@ -364,7 +411,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       ),
     }));
     try {
-      await api.respondToolApproval(pending.id, approved, allowSession);
+      await api.respondToolApproval(
+        pending.id,
+        approved,
+        allowSession,
+        cleanPrefixes.length > 0 ? cleanPrefixes : undefined,
+      );
     } catch {
       // Ignore if already cancelled
     }
