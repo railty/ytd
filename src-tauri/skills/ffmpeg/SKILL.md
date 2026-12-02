@@ -24,6 +24,7 @@ Test-Path "$env:YTD_BIN_DIR\ffmpeg.exe"
 2. **Always single-quote file paths and filter strings** (`'input.mp4'`, `'scale=-2:720'`) to prevent PowerShell from misinterpreting spaces, brackets, `$`, or `;`.
 3. **Keep all paths relative to the workspace folder** and avoid overwriting the input file in place (write to a new filename like `'output.mp4'`).
 4. **Use `-hide_banner -loglevel error`** (or `-loglevel warning`) to keep stdout/stderr concise.
+5. **Run one single-line command per `run_powershell` call** — do **not** combine `Test-Path` and `ffmpeg`/`ffprobe` into a multi-line `if / else` block or `;`-chained script. Running them as separate single-line commands allows `Test-Path` to auto-approve and lets the user "Always Allow" `ffmpeg`/`ffprobe`.
 
 ## Common Tasks
 

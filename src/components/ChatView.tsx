@@ -103,11 +103,25 @@ function ToolActivityCard({ item }: { item: ToolActivity }) {
   );
 }
 
-const STARTER_PROMPTS = [
-  "Explain Rust ownership and borrowing with a concise example",
-  "Write a TypeScript Zustand store pattern for async actions",
-  "Compare SQLite and JSON files for local desktop app storage",
-  "Help me draft a clear technical design document outline",
+const STARTER_PROMPTS: Array<
+  { label: string; fill: string } | { label: string; prompt: string }
+> = [
+  {
+    label: "Paste a YouTube link and see what happens",
+    fill: "https://www.youtube.com/watch?v=M_BZP5GPgb0",
+  },
+  {
+    label: "Download subtitles (SRT) and summarize a video",
+    fill: "Download the subtitles and summarize this video: ",
+  },
+  {
+    label: "Extract MP3 audio with cover art from a video",
+    fill: "Extract MP3 audio with metadata and thumbnail from ",
+  },
+  {
+    label: "List media files in my workspace",
+    prompt: "List the media files in my workspace and show their file sizes.",
+  },
 ];
 
 function CopyMessageButton({ text }: { text: string }) {
@@ -225,6 +239,7 @@ export function ChatView() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
+  const activeConversationId = useAppStore((s) => s.activeConversationId);
   const messages = useAppStore((s) => s.messages);
   const isStreaming = useAppStore((s) => s.isStreaming);
   const streamingText = useAppStore((s) => s.streamingText);
@@ -238,6 +253,60 @@ export function ChatView() {
   const stopGeneration = useAppStore((s) => s.stopGeneration);
   const clearError = useAppStore((s) => s.clearError);
   const setView = useAppStore((s) => s.setView);
+
+  const focusInput = () => {
+    const el = textareaRef.current;
+    if (!el || el.disabled) return;
+    if (document.activeElement !== el) {
+      el.focus({ preventScroll: true });
+    }
+  };
+
+  useEffect(() => {
+    if (!isStreaming) {
+      requestAnimationFrame(focusInput);
+    }
+  }, [activeConversationId, isStreaming]);
+
+  useEffect(() => {
+    const handleWindowFocus = () => {
+      focusInput();
+    };
+
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      const el = textareaRef.current;
+      if (!el || el.disabled || document.activeElement === el) return;
+
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      const isPaste = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v";
+      const isPlainTyping =
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        (e.key.length === 1 || e.key === "Backspace");
+
+      if (isPlainTyping || isPaste) {
+        el.focus({ preventScroll: true });
+      }
+    };
+
+    window.addEventListener("focus", handleWindowFocus);
+    window.addEventListener("keydown", handleGlobalKeyDown);
+    return () => {
+      window.removeEventListener("focus", handleWindowFocus);
+      window.removeEventListener("keydown", handleGlobalKeyDown);
+    };
+  }, []);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -302,11 +371,8 @@ export function ChatView() {
                 Welcome to YTD AI
               </h1>
               <p className="mt-2 max-w-md text-sm text-zinc-500 dark:text-zinc-400">
-                Ask anything. Powered by{" "}
-                <span className="font-mono text-zinc-700 dark:text-zinc-300">
-                  rig-core
-                </span>{" "}
-                and your configured OpenAI-compatible LLM endpoint.
+                Paste a video link or ask to download, convert, edit, or
+                summarize media in your workspace.
               </p>
 
               {needsConfig && (
@@ -321,14 +387,30 @@ export function ChatView() {
               )}
 
               <div className="mt-8 grid w-full max-w-2xl grid-cols-1 gap-2.5 sm:grid-cols-2">
-                {STARTER_PROMPTS.map((prompt) => (
+                {STARTER_PROMPTS.map((item) => (
                   <button
-                    key={prompt}
+                    key={item.label}
                     type="button"
-                    onClick={() => void sendMessage(prompt)}
+                    onClick={() => {
+                      if ("fill" in item) {
+                        setInput(item.fill);
+                        requestAnimationFrame(() => {
+                          const el = textareaRef.current;
+                          if (el) {
+                            el.focus();
+                            el.setSelectionRange(
+                              el.value.length,
+                              el.value.length,
+                            );
+                          }
+                        });
+                      } else {
+                        void sendMessage(item.prompt);
+                      }
+                    }}
                     className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 text-left text-sm text-zinc-700 transition-all hover:border-indigo-400 hover:bg-white hover:shadow-xs dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300 dark:hover:border-indigo-500/60 dark:hover:bg-zinc-900"
                   >
-                    {prompt}
+                    {item.label}
                   </button>
                 ))}
               </div>
@@ -522,6 +604,7 @@ export function ChatView() {
         >
           <textarea
             ref={textareaRef}
+            autoFocus
             rows={1}
             value={input}
             onChange={(e) => setInput(e.target.value)}

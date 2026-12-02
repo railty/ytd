@@ -68,6 +68,38 @@ function CodeBlock({
   );
 }
 
+function MarkdownImage({
+  src,
+  alt,
+}: {
+  src?: string;
+  alt?: string;
+}) {
+  const [failed, setFailed] = useState(false);
+
+  if (!src || failed) {
+    return null;
+  }
+
+  return (
+    <a
+      href={src}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="my-2.5 inline-block overflow-hidden rounded-xl border border-zinc-200/80 bg-zinc-100 shadow-xs transition-opacity hover:opacity-95 dark:border-zinc-700/80 dark:bg-zinc-900"
+    >
+      <img
+        src={src}
+        alt={alt || "Image"}
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
+        className="block max-h-60 w-auto max-w-full sm:max-w-sm object-cover"
+      />
+    </a>
+  );
+}
+
 export function MarkdownRenderer({ content }: { content: string }) {
   return (
     <div className="markdown-body">
@@ -100,6 +132,9 @@ export function MarkdownRenderer({ content }: { content: string }) {
                 {children}
               </a>
             );
+          },
+          img({ src, alt }) {
+            return <MarkdownImage src={src} alt={alt} />;
           },
         }}
       >

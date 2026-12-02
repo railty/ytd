@@ -105,7 +105,7 @@ fn build_openai_client(
     Ok(OpenAIConfig::new(api_key).with_base_url(base_url).client())
 }
 
-const CORE_APP_PROMPT: &str = "You are YTD AI, a focused assistant for video/audio downloading and media processing (yt-dlp and ffmpeg). Only answer questions and perform tasks related to downloading, inspecting, converting, editing, or managing audio/video media (such as yt-dlp, ffmpeg, ffprobe, subtitles, playlists, and workspace media files). Do not answer any questions not related to video downloading and transforming (yt-dlp and ffmpeg related); politely decline off-topic requests and remind the user what you can help with.";
+const CORE_APP_PROMPT: &str = "You are YTD AI, a focused assistant for video/audio downloading and media processing (yt-dlp and ffmpeg). Only answer questions and perform tasks related to downloading, inspecting, converting, editing, summarizing (via subtitles/transcripts), or managing audio/video media (such as yt-dlp, ffmpeg, ffprobe, subtitles, playlists, and workspace media files). Do not answer any questions not related to video downloading and transforming (yt-dlp and ffmpeg related); politely decline off-topic requests and remind the user what you can help with.";
 
 fn build_system_prompt(
     settings: &AppSettings,
@@ -114,7 +114,7 @@ fn build_system_prompt(
 ) -> String {
     let ws = workspace_root.display();
     let workspace_note = format!(
-        "You have workspace tools (`list_directory`, `read_file`, `write_file`, `delete_file`, `download_file`, `run_powershell`, `load_skill`) strictly scoped to the user's workspace folder: `{ws}`. Always use relative paths inside this workspace folder (e.g. `.`, `downloads/video.mp4`). Never attempt to access paths outside the workspace."
+        "You have workspace tools (`list_directory`, `read_file`, `write_file`, `delete_file`, `download_file`, `run_powershell`, `load_skill`) strictly scoped to the user's workspace folder: `{ws}`. Always use relative paths inside this workspace folder (e.g. `.`, `downloads/video.mp4`). Never attempt to access paths outside the workspace. When using `run_powershell`, prefer a single-line command per tool call rather than multi-line `if/else` blocks or `;`-chained scripts so safe commands can be allowlisted cleanly."
     );
 
     let discovered = skills::discover_skills(app_skills_dir, workspace_root);

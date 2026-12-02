@@ -34,6 +34,7 @@ Test-Path "$env:YTD_BIN_DIR\deno.exe"
    - This avoids `&` in commands and prevents accidental full-playlist downloads.
 3. **Keep downloads inside the workspace** using relative paths (e.g., `-P 'downloads'` or `.`). Never write outside the workspace.
 4. **Always pass `--no-progress`** so stdout stays clean and concise instead of flooding logs with progress bars.
+5. **Run one single-line command per `run_powershell` call** — do **not** combine `Test-Path` and `yt-dlp` into a multi-line `if / else` block or `;`-chained script. Running them as separate single-line commands allows `Test-Path` to auto-approve and lets the user "Always Allow" `yt-dlp`.
 
 ## Common Tasks
 
@@ -45,11 +46,26 @@ List available formats and resolutions:
 yt-dlp --no-progress -F 'https://www.youtube.com/watch?v=VIDEO_ID'
 ```
 
-Quick title, uploader, and duration check:
+Quick title, uploader, duration, and thumbnail check:
 
 ```powershell
-yt-dlp --no-progress --skip-download --print '%(title)s | %(uploader)s | %(duration_string)s' 'https://www.youtube.com/watch?v=VIDEO_ID'
+yt-dlp --no-progress --skip-download --print '%(title)s | %(uploader)s | %(duration_string)s | %(thumbnail)s' 'https://www.youtube.com/watch?v=VIDEO_ID'
 ```
+
+When presenting inspected video metadata to the user, include the video thumbnail as a Markdown image (when a valid `http://` or `https://` thumbnail URL is returned), e.g.:
+
+```markdown
+![Video Thumbnail](https://...)
+```
+
+If the user only pasted a URL without specifying what to do, briefly present the video metadata (with thumbnail) and offer clear options, including:
+1. Video (MP4 — up to 1080p)
+2. Video (Best available / 4K)
+3. Audio only (MP3 with metadata & thumbnail)
+4. Audio only (WAV / FLAC)
+5. Video with subtitles embedded (English)
+6. Subtitles only (SRT)
+7. Download subtitles (SRT) & summarize the video
 
 ### 2. Download Video
 
@@ -104,6 +120,11 @@ Download subtitles only (converted to SRT, no video):
 ```powershell
 yt-dlp --no-progress -P 'downloads' --skip-download --write-subs --write-auto-subs --sub-langs 'en' --convert-subs srt -o '%(title)s.%(ext)s' 'https://www.youtube.com/watch?v=VIDEO_ID'
 ```
+
+Download subtitles (SRT) and summarize the video:
+1. Download the SRT file into `downloads` using the subtitles-only command above (or check available languages with `--list-subs` first if a non-English language is requested or English is unavailable).
+2. Find the saved `.srt` file via `list_directory` and read its contents with `read_file`.
+3. Provide a clear, concise summary of the video (overview, key points/highlights with approximate timestamps where helpful, and main takeaway), and mention the saved `.srt` path.
 
 ### 5. Playlists & Batch Downloads
 
