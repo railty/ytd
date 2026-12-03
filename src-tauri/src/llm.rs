@@ -3,12 +3,17 @@ use crate::settings::AppSettings;
 use crate::skills;
 use crate::tools::{self, ToolApprovalState, ToolContext};
 use futures::StreamExt;
+use rig_core::Model;
 use rig_core::completion::{
-    AssistantContent, AssistantMessage, CompletionRequest, Message,
+    AssistantContent, AssistantMessage, CompletionRequest, CompletionResponse, Message,
 };
+use rig_core::error::ProviderError;
 use rig_core::message::{ToolCall, ToolResult, ToolResultContent};
-use rig_core::providers::openai::OpenAIConfig;
-use rig_core::streaming::{Item, StreamEvent};
+use rig_core::operation::Completion;
+use rig_core::providers::deepseek;
+use rig_core::providers::gemini::{GeminiConfig, completion::GenerateContent};
+use rig_core::providers::openai::{OpenAIConfig, wire::Chat as OpenAIChat};
+use rig_core::streaming::{Item, StreamEvent, Streamed};
 use serde::Serialize;
 use std::path::Path;
 use std::sync::Arc;
@@ -89,9 +94,58 @@ impl GenerationState {
     }
 }
 
-fn build_openai_client(
-    settings: &AppSettings,
-) -> Result<rig_core::providers::openai::OpenAI, String> {
+enum ChatModel {
+    OpenAI(Model<OpenAIChat>),
+    Gemini(Model<GenerateContent>),
+}
+
+impl ChatModel {
+    fn stream(&self, request: CompletionRequest) -> Result<Streamed<Completion>, ProviderError> {
+        match self {
+            ChatModel::OpenAI(model) => model.stream(request),
+            ChatModel::Gemini(model) => model.stream(request),
+        }
+    }
+
+    async fn call(&self, request: CompletionRequest) -> Result<CompletionResponse, ProviderError> {
+        match self {
+            ChatModel::OpenAI(model) => model.call(request).await,
+            ChatModel::Gemini(model) => model.call(request).await,
+        }
+    }
+}
+
+fn is_gemini_url(url: &str) -> bool {
+    url.to_ascii_lowercase()
+        .contains("generativelanguage.googleapis.com")
+}
+
+fn is_deepseek_url(url: &str) -> bool {
+    url.to_ascii_lowercase().contains("api.deepseek.com")
+}
+
+fn normalize_gemini_base_url(url: &str) -> String {
+    let mut base = url.trim().trim_end_matches('/').to_string();
+    for suffix in ["/openai", "/v1beta", "/v1"] {
+        if base.len() >= suffix.len()
+            && base[base.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        {
+            base.truncate(base.len() - suffix.len());
+            base = base.trim_end_matches('/').to_string();
+        }
+    }
+    base
+}
+
+fn normalize_gemini_model_name(model_name: &str) -> &str {
+    let trimmed = model_name.trim();
+    trimmed
+        .strip_prefix("models/")
+        .or_else(|| trimmed.strip_prefix("MODELS/"))
+        .unwrap_or(trimmed)
+}
+
+fn build_chat_model(settings: &AppSettings) -> Result<ChatModel, String> {
     let base_url = settings.llm_url.trim().trim_end_matches('/');
     if base_url.is_empty() {
         return Err("LLM URL is empty. Please configure it in Settings.".to_string());
@@ -102,13 +156,40 @@ fn build_openai_client(
         return Err("Model name is empty. Please configure it in Settings.".to_string());
     }
 
+    if is_gemini_url(base_url) {
+        let api_key = settings.api_key.trim();
+        if api_key.is_empty() {
+            return Err(
+                "API key is empty. Please configure your Gemini API key in Settings.".to_string(),
+            );
+        }
+        let gemini_base = normalize_gemini_base_url(base_url);
+        let gemini_model = normalize_gemini_model_name(model_name);
+        let client = GeminiConfig::new(api_key.to_string())
+            .with_base_url(gemini_base)
+            .client();
+        return Ok(ChatModel::Gemini(client.completion(gemini_model)));
+    }
+
+    if is_deepseek_url(base_url) {
+        let api_key = settings.api_key.trim();
+        if api_key.is_empty() {
+            return Err(
+                "API key is empty. Please configure your DeepSeek API key in Settings.".to_string(),
+            );
+        }
+        let client = deepseek::new(api_key.to_string());
+        return Ok(ChatModel::OpenAI(client.chat(model_name)));
+    }
+
     let api_key = if settings.api_key.trim().is_empty() {
         "no-key".to_string()
     } else {
         settings.api_key.trim().to_string()
     };
 
-    Ok(OpenAIConfig::new(api_key).with_base_url(base_url).client())
+    let client = OpenAIConfig::new(api_key).with_base_url(base_url).client();
+    Ok(ChatModel::OpenAI(client.chat(model_name)))
 }
 
 const CORE_APP_PROMPT: &str = "You are YTD AI, a focused assistant for video/audio downloading and media processing (yt-dlp and ffmpeg). Only answer questions and perform tasks related to downloading, inspecting, converting, editing, summarizing (via subtitles/transcripts), or managing audio/video media (such as yt-dlp, ffmpeg, ffprobe, subtitles, playlists, and workspace media files). Do not answer any questions not related to video downloading and transforming (yt-dlp and ffmpeg related); politely decline off-topic requests and remind the user what you can help with.";
@@ -154,8 +235,7 @@ pub async fn stream_chat_completion(
     mut cancel_rx: oneshot::Receiver<()>,
     mut emit: impl FnMut(StreamChunk),
 ) -> Result<(String, bool), String> {
-    let client = build_openai_client(settings)?;
-    let model = client.chat(settings.model_name.trim());
+    let model = build_chat_model(settings)?;
     let tool_defs = tools::workspace_tool_definitions();
     let system_prompt = build_system_prompt(settings, workspace_root, app_skills_dir);
     let tool_ctx = ToolContext {
@@ -464,8 +544,7 @@ pub async fn stream_chat_completion(
 }
 
 pub async fn test_llm_connection(settings: &AppSettings) -> Result<String, String> {
-    let client = build_openai_client(settings)?;
-    let model = client.chat(settings.model_name.trim());
+    let model = build_chat_model(settings)?;
 
     let request = CompletionRequest::new(Message::user("Reply with only: OK")).max_tokens(16);
     let response = model
@@ -490,15 +569,28 @@ pub async fn list_available_models(llm_url: &str, api_key: &str) -> Result<Vec<S
         return Err("LLM Base URL is empty. Please enter a URL first.".to_string());
     }
 
-    let url = format!("{base_url}/models");
+    let gemini = is_gemini_url(base_url);
+    let trimmed_key = api_key.trim();
+    if gemini && trimmed_key.is_empty() {
+        return Err("API key is required to list Google Gemini models.".to_string());
+    }
+
+    let url = if gemini {
+        let root = normalize_gemini_base_url(base_url);
+        format!("{root}/v1beta/models?pageSize=1000")
+    } else {
+        format!("{base_url}/models")
+    };
+
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
 
     let mut req = client.get(&url).header("Accept", "application/json");
-    let trimmed_key = api_key.trim();
-    if !trimmed_key.is_empty() {
+    if gemini {
+        req = req.header("x-goog-api-key", trimmed_key);
+    } else if !trimmed_key.is_empty() {
         req = req.bearer_auth(trimmed_key);
     }
 
@@ -538,7 +630,11 @@ pub async fn list_available_models(llm_url: &str, api_key: &str) -> Result<Vec<S
                 .or_else(|| item.get("id").and_then(|v| v.as_str()))
                 .or_else(|| item.get("name").and_then(|v| v.as_str()));
             if let Some(id_str) = id {
-                let cleaned = id_str.trim();
+                let cleaned = if gemini {
+                    normalize_gemini_model_name(id_str)
+                } else {
+                    id_str.trim()
+                };
                 if !cleaned.is_empty() {
                     models.push(cleaned.to_string());
                 }

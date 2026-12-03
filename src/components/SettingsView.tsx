@@ -37,6 +37,16 @@ const ENDPOINT_PRESETS = [
     model: "gpt-4o-mini",
   },
   {
+    label: "Google Gemini",
+    url: "https://generativelanguage.googleapis.com",
+    model: "gemini-2.5-flash",
+  },
+  {
+    label: "DeepSeek",
+    url: "https://api.deepseek.com",
+    model: "deepseek-chat",
+  },
+  {
     label: "Ollama (Local)",
     url: "http://localhost:11434/v1",
     model: "llama3.2",
