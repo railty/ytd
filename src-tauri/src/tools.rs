@@ -844,14 +844,18 @@ pub async fn execute_workspace_tool(
             let command = get_str(args, "command")?;
             let timeout_secs = ctx.powershell_timeout_secs.clamp(5, 3600);
             let augmented_path = build_augmented_path(ctx.bin_dir);
-            let mut child = Command::new("powershell")
-                .args(["-NoProfile", "-NonInteractive", "-Command", command])
+            let mut cmd = Command::new("powershell");
+            cmd.args(["-NoProfile", "-NonInteractive", "-Command", command])
                 .current_dir(workspace_root)
                 .env("PATH", augmented_path)
                 .env("YTD_BIN_DIR", ctx.bin_dir)
+                .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
-                .kill_on_drop(true)
+                .kill_on_drop(true);
+            #[cfg(target_os = "windows")]
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            let mut child = cmd
                 .spawn()
                 .map_err(|e| format!("Failed to execute PowerShell: {e}"))?;
 
