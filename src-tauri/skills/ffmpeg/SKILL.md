@@ -21,7 +21,7 @@ Test-Path "$env:YTD_BIN_DIR\ffmpeg.exe"
 ## PowerShell Rules
 
 1. **Always pass `-y`** (or `-n` if preserving existing files) so `ffmpeg` never hangs waiting for an interactive overwrite prompt.
-2. **Always single-quote file paths and filter strings** (`'input.mp4'`, `'scale=-2:720'`) to prevent PowerShell from misinterpreting spaces, brackets, `$`, or `;`.
+2. **Always single-quote file paths and filter strings** (`'input.mp4'`, `'scale=-2:720'`) to prevent PowerShell from misinterpreting spaces, brackets `[...]`, `$`, or `;`. If a filename contains an apostrophe (`'`), escape it by doubling it inside single quotes (e.g. `'John Connor''s Scene.mp4'`).
 3. **Keep all paths relative to the workspace folder** and avoid overwriting the input file in place (write to a new filename like `'output.mp4'`).
 4. **Use `-hide_banner -loglevel warning -stats`** so stderr stays concise while still streaming live encoding progress (`time=...`) to the UI progress bar.
 5. **Run one single-line command per `run_powershell` call** — do **not** combine `Test-Path` and `ffmpeg`/`ffprobe` into a multi-line `if / else` block or `;`-chained script. Running them as separate single-line commands allows `Test-Path` to auto-approve and lets the user "Always Allow" `ffmpeg`/`ffprobe`.
@@ -107,6 +107,22 @@ ffmpeg -hide_banner -loglevel warning -y -ss 00:00:05 -t 4 -i 'input.mp4' -vf 'f
 ```powershell
 ffmpeg -hide_banner -loglevel warning -y -i 'input.mp3' -af 'loudnorm=I=-16:TP=-1.5:LRA=11' 'normalized.mp3'
 ```
+
+### 8. Split Video by Scene Change Detection (Single Command)
+
+1. Detect scene-change timestamps (threshold `0.3`–`0.4`; higher = fewer cuts) and write them to a temporary text file:
+
+```powershell
+ffmpeg -hide_banner -loglevel warning -stats -i 'downloads/input.mp4' -vf 'select=gt(scene\,0.35),metadata=print:file=scenes_raw.txt' -an -f null -
+```
+
+2. Read `scenes_raw.txt` with `read_file`, collect the `pts_time` values as a comma-separated list (e.g. `10.30,22.94,33.83,...`), create the output folder (e.g. `New-Item -ItemType Directory -Force -Path 'scenes/video1'`), and **split all scenes in one single `ffmpeg` command** using `-f segment` (never loop one `ffmpeg` call per scene):
+
+```powershell
+ffmpeg -hide_banner -loglevel warning -stats -y -i 'downloads/input.mp4' -f segment -segment_times '10.30,22.94,33.83' -reset_timestamps 1 -c copy 'scenes/video1/scene_%03d.mp4'
+```
+
+3. Remove the temporary `scenes_raw.txt` file with `delete_file` when finished.
 
 ## Reporting Results
 

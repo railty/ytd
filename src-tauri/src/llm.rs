@@ -20,8 +20,6 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use uuid::Uuid;
 
-const MAX_TOOL_ROUNDS: usize = 20;
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "event", content = "data", rename_all = "camelCase")]
 pub enum StreamChunk {
@@ -263,11 +261,12 @@ pub async fn stream_chat_completion(
     let mut cancelled = false;
     let mut ran_any_tool = false;
     let mut pending_tool_results = false;
+    let max_tool_rounds = settings.max_tool_rounds.clamp(1, 100);
 
     // First round prompt is the user's message; subsequent rounds append assistant tool calls + tool results
     let mut next_turn_message = Message::user(user_prompt.to_string());
 
-    for round in 0..MAX_TOOL_ROUNDS {
+    for round in 0..max_tool_rounds {
         pending_tool_results = false;
         let mut request = CompletionRequest::new(next_turn_message.clone());
         if !conversation.is_empty() {
@@ -486,11 +485,18 @@ pub async fn stream_chat_completion(
     // If tool rounds exhausted or the model finished tool calls with empty text,
     // run one final no-tools turn so the user always receives a written summary/response.
     if !cancelled && ran_any_tool && (pending_tool_results || full_text.trim().is_empty()) {
+        if pending_tool_results {
+            conversation.push(Arc::new(next_turn_message));
+        }
+
         let final_turn_message = if pending_tool_results {
-            next_turn_message
+            Message::user(
+                "Tool calling is now disabled because the maximum tool rounds limit was reached. Do NOT write or simulate any tool calls. Summarize what was completed so far, any errors encountered, and what remains to be done."
+                    .to_string(),
+            )
         } else {
             Message::user(
-                "Please provide a clear final response to the user based on the tool results above."
+                "Please provide a clear final response to the user based on the tool results above. Do NOT write or simulate any tool calls."
                     .to_string(),
             )
         };

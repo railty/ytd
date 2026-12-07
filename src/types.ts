@@ -50,6 +50,7 @@ export interface AppSettings {
   powershellApprovalMode: PowerShellApprovalMode;
   powershellAllowlist: string[];
   powershellTimeoutSecs: number;
+  maxToolRounds: number;
   dependencies: DependencySpec[];
 }
 

@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   ArrowLeft,
+  Bot,
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   Download,
   Eye,
   EyeOff,
@@ -12,11 +14,15 @@ import {
   FolderSearch,
   Loader2,
   Moon,
+  Package,
   RefreshCw,
   Save,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
   Sun,
+  Wrench,
   XCircle,
   Zap,
 } from "lucide-react";
@@ -63,6 +69,67 @@ const ENDPOINT_PRESETS = [
   },
 ];
 
+type SectionKey = "llm" | "chat" | "workspace" | "dependencies" | "updates";
+
+function SettingsSection({
+  title,
+  subtitle,
+  badge,
+  icon,
+  open,
+  onToggle,
+  children,
+}: {
+  title: string;
+  subtitle: string;
+  badge?: string;
+  icon: ReactNode;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <div className="overflow-hidden rounded-2xl border border-zinc-200 bg-zinc-50/70 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/60">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="flex w-full items-center gap-3 px-5 py-4 text-left transition-colors hover:bg-zinc-100/70 dark:hover:bg-zinc-800/50"
+      >
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400">
+          {icon}
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              {title}
+            </h2>
+            {badge && (
+              <span className="rounded-full border border-zinc-200 bg-white px-2 py-0.5 text-[11px] font-medium text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                {badge}
+              </span>
+            )}
+          </div>
+          <p className="mt-0.5 truncate text-xs text-zinc-500 dark:text-zinc-400">
+            {subtitle}
+          </p>
+        </div>
+        {open ? (
+          <ChevronDown className="h-4 w-4 shrink-0 text-zinc-400" />
+        ) : (
+          <ChevronRight className="h-4 w-4 shrink-0 text-zinc-400" />
+        )}
+      </button>
+
+      {open && (
+        <div className="border-t border-zinc-200/80 px-5 py-5 dark:border-zinc-800/80">
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function SettingsView() {
   const settings = useAppStore((s) => s.settings);
   const saveSettings = useAppStore((s) => s.saveSettings);
@@ -85,6 +152,15 @@ export function SettingsView() {
   const [form, setForm] = useState<AppSettings>(settings);
   const [allowlistText, setAllowlistText] = useState(
     settings.powershellAllowlist.join("\n"),
+  );
+  const [openSections, setOpenSections] = useState<Record<SectionKey, boolean>>(
+    {
+      llm: true,
+      chat: true,
+      workspace: false,
+      dependencies: false,
+      updates: false,
+    },
   );
   const [showKey, setShowKey] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -111,6 +187,22 @@ export function SettingsView() {
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
   const [modelFilterActive, setModelFilterActive] = useState(false);
   const modelComboRef = useRef<HTMLDivElement>(null);
+
+  const toggleSection = (key: SectionKey) => {
+    setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const allExpanded = Object.values(openSections).every(Boolean);
+  const toggleAllSections = () => {
+    const next = !allExpanded;
+    setOpenSections({
+      llm: next,
+      chat: next,
+      workspace: next,
+      dependencies: next,
+      updates: next,
+    });
+  };
 
   useEffect(() => {
     setForm(settings);
@@ -197,8 +289,8 @@ export function SettingsView() {
     }
   };
 
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSave = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     setSaving(true);
     setSavedNotice(false);
     try {
@@ -206,12 +298,17 @@ export function SettingsView() {
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter((line) => line.length > 0);
+      const clampedRounds = Math.max(
+        1,
+        Math.min(100, Math.round(Number(form.maxToolRounds) || 20)),
+      );
       await saveSettings({
         ...form,
         llmUrl: form.llmUrl.trim(),
         apiKey: form.apiKey.trim(),
         modelName: form.modelName.trim(),
         workspacePath: form.workspacePath.trim(),
+        maxToolRounds: clampedRounds,
         powershellAllowlist: parsedAllowlist,
       });
       setSavedNotice(true);
@@ -315,699 +412,798 @@ export function SettingsView() {
         )
       : availableModels;
 
+  const depsBadge = depsStatus
+    ? depsStatus.allInstalled
+      ? `All ${depsStatus.total} ready`
+      : `${depsStatus.installed}/${depsStatus.total} installed`
+    : undefined;
+
+  const updatesBadge =
+    updateStatus === "available" && availableVersion
+      ? `v${availableVersion} available`
+      : `v${currentVersion || "0.1.1"}`;
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-white dark:bg-zinc-950">
-      <div className="shrink-0 border-b border-zinc-200/70 bg-white/90 px-4 py-3 backdrop-blur-md dark:border-zinc-800/70 dark:bg-zinc-950/90">
-        <div className="mx-auto flex max-w-2xl items-center">
-          <button
-            type="button"
-            onClick={() => setView("chat")}
-            className="inline-flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            Back to Chat
-          </button>
+    <div className="flex min-w-0 flex-1 flex-col bg-white dark:bg-zinc-950">
+      {/* Prominent sticky top bar */}
+      <div className="shrink-0 border-b border-zinc-200 bg-white/95 px-4 py-3 backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-950/95">
+        <div className="mx-auto flex max-w-2xl flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setView("chat")}
+              className="inline-flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-sm font-semibold text-indigo-700 shadow-xs transition-colors hover:bg-indigo-100 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-300 dark:hover:bg-indigo-500/25"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Back to Chat
+            </button>
+            <h1 className="text-base font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
+              Settings
+            </h1>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            {savedNotice && (
+              <span className="flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                <CheckCircle2 className="h-4 w-4" />
+                Saved
+              </span>
+            )}
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void handleSave()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition-colors hover:bg-indigo-500 disabled:opacity-50"
+            >
+              {saving ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Save className="h-4 w-4" />
+              )}
+              Save Settings
+            </button>
+          </div>
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-4 py-6">
-        <div className="mx-auto max-w-2xl">
-
-        <div className="rounded-2xl border border-zinc-200 bg-zinc-50/70 p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/60">
-          <h2 className="text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
-            LLM Settings
-          </h2>
-          <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-            Configure any OpenAI-compatible endpoint powered by{" "}
-            <span className="font-mono text-zinc-700 dark:text-zinc-300">
-              rig-core
-            </span>
-            .
-          </p>
-
-          {/* Quick presets */}
-          <div className="mt-5">
-            <div className="mb-2 text-xs font-medium text-zinc-500 dark:text-zinc-400">
-              Quick Presets
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {ENDPOINT_PRESETS.map((preset) => (
-                <button
-                  key={preset.label}
-                  type="button"
-                  onClick={() => {
-                    setForm((prev) => ({
-                      ...prev,
-                      llmUrl: preset.url,
-                      modelName: preset.model,
-                    }));
-                    setTestResult(null);
-                    setAvailableModels([]);
-                    setModelQueryNotice(null);
-                    setModelDropdownOpen(false);
-                  }}
-                  className="rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:border-indigo-400 hover:text-indigo-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:border-indigo-500 dark:hover:text-indigo-300"
-                >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
+      <div className="flex-1 overflow-y-auto px-4 py-5">
+        <div className="mx-auto max-w-2xl space-y-4">
+          <div className="flex items-center justify-end">
+            <button
+              type="button"
+              onClick={toggleAllSections}
+              className="text-xs font-medium text-zinc-500 transition-colors hover:text-indigo-600 dark:text-zinc-400 dark:hover:text-indigo-400"
+            >
+              {allExpanded ? "Collapse all" : "Expand all"}
+            </button>
           </div>
 
-          <form onSubmit={(e) => void handleSave(e)} className="mt-6 space-y-5">
-            {/* LLM URL */}
-            <div>
-              <label
-                htmlFor="llm-url"
-                className="block text-sm font-medium text-zinc-700 dark:text-zinc-200"
-              >
-                LLM Base URL
-              </label>
-              <input
-                id="llm-url"
-                type="url"
-                required
-                value={form.llmUrl}
-                onChange={(e) => setForm({ ...form, llmUrl: e.target.value })}
-                placeholder="https://api.openai.com/v1"
-                className="mt-1.5 w-full rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm text-zinc-900 placeholder-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder-zinc-500"
-              />
-            </div>
+          <form onSubmit={(e) => void handleSave(e)} className="space-y-4">
+            {/* 1. LLM Connection */}
+            <SettingsSection
+              title="LLM Connection"
+              subtitle="API endpoint, key, and model selection"
+              badge={form.modelName.trim() || undefined}
+              icon={<Bot className="h-4 w-4" />}
+              open={openSections.llm}
+              onToggle={() => toggleSection("llm")}
+            >
+              <div className="space-y-5">
+                {/* Quick presets */}
+                <div>
+                  <div className="mb-2 text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                    Quick Presets
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {ENDPOINT_PRESETS.map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => {
+                          setForm((prev) => ({
+                            ...prev,
+                            llmUrl: preset.url,
+                            modelName: preset.model,
+                          }));
+                          setTestResult(null);
+                          setAvailableModels([]);
+                          setModelQueryNotice(null);
+                          setModelDropdownOpen(false);
+                        }}
+                        className="rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:border-indigo-400 hover:text-indigo-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:border-indigo-500 dark:hover:text-indigo-300"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
 
-            {/* API Key */}
-            <div>
-              <label
-                htmlFor="api-key"
-                className="block text-sm font-medium text-zinc-700 dark:text-zinc-200"
-              >
-                API Key
-              </label>
-              <div className="relative mt-1.5">
-                <input
-                  id="api-key"
-                  type={showKey ? "text" : "password"}
-                  value={form.apiKey}
-                  onChange={(e) => setForm({ ...form, apiKey: e.target.value })}
-                  placeholder="sk-... (optional for local Ollama / LM Studio)"
-                  className="w-full rounded-xl border border-zinc-300 bg-white py-2.5 pr-10 pl-3.5 text-sm text-zinc-900 placeholder-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder-zinc-500"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowKey((s) => !s)}
-                  aria-label={showKey ? "Hide API key" : "Show API key"}
-                  className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-md p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
-                >
-                  {showKey ? (
-                    <EyeOff className="h-4 w-4" />
-                  ) : (
-                    <Eye className="h-4 w-4" />
-                  )}
-                </button>
-              </div>
-            </div>
-
-            {/* Model Name */}
-            <div>
-              <label
-                htmlFor="model-name"
-                className="block text-sm font-medium text-zinc-700 dark:text-zinc-200"
-              >
-                Model Name
-              </label>
-              <div className="mt-1.5 flex items-center gap-2">
-                <div className="relative min-w-0 flex-1" ref={modelComboRef}>
-                  <input
-                    id="model-name"
-                    type="text"
-                    required
-                    role="combobox"
-                    aria-expanded={modelDropdownOpen}
-                    aria-autocomplete="list"
-                    autoComplete="off"
-                    value={form.modelName}
-                    onFocus={() => {
-                      if (availableModels.length > 0) {
-                        setModelDropdownOpen(true);
-                      }
-                    }}
-                    onChange={(e) => {
-                      setForm({ ...form, modelName: e.target.value });
-                      if (availableModels.length > 0) {
-                        setModelFilterActive(true);
-                        setModelDropdownOpen(true);
-                      }
-                    }}
-                    placeholder="gpt-4o-mini"
-                    className="w-full rounded-xl border border-zinc-300 bg-white py-2.5 pr-9 pl-3.5 text-sm text-zinc-900 placeholder-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder-zinc-500"
-                  />
-                  <button
-                    type="button"
-                    disabled={availableModels.length === 0}
-                    onClick={() => {
-                      setModelFilterActive(false);
-                      setModelDropdownOpen((open) => !open);
-                    }}
-                    aria-label="Toggle available models list"
-                    title={
-                      availableModels.length > 0
-                        ? "Show available models"
-                        : "Click Query to load available models"
-                    }
-                    className="absolute top-1/2 right-2 -translate-y-1/2 rounded-md p-1 text-zinc-400 transition-colors hover:text-zinc-700 disabled:opacity-35 dark:hover:text-zinc-200"
+                {/* LLM URL */}
+                <div>
+                  <label
+                    htmlFor="llm-url"
+                    className="block text-sm font-medium text-zinc-700 dark:text-zinc-200"
                   >
-                    <ChevronDown
-                      className={`h-4 w-4 transition-transform ${
-                        modelDropdownOpen ? "rotate-180" : ""
-                      }`}
-                    />
-                  </button>
+                    LLM Base URL
+                  </label>
+                  <input
+                    id="llm-url"
+                    type="url"
+                    required
+                    value={form.llmUrl}
+                    onChange={(e) =>
+                      setForm({ ...form, llmUrl: e.target.value })
+                    }
+                    placeholder="https://api.openai.com/v1"
+                    className="mt-1.5 w-full rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm text-zinc-900 placeholder-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder-zinc-500"
+                  />
+                </div>
 
-                  {modelDropdownOpen && availableModels.length > 0 && (
-                    <div
-                      role="listbox"
-                      className="absolute right-0 left-0 z-20 mt-1.5 max-h-60 overflow-y-auto rounded-xl border border-zinc-200 bg-white p-1 shadow-xl ring-1 ring-black/5 dark:border-zinc-700 dark:bg-zinc-900"
+                {/* API Key */}
+                <div>
+                  <label
+                    htmlFor="api-key"
+                    className="block text-sm font-medium text-zinc-700 dark:text-zinc-200"
+                  >
+                    API Key
+                  </label>
+                  <div className="relative mt-1.5">
+                    <input
+                      id="api-key"
+                      type={showKey ? "text" : "password"}
+                      value={form.apiKey}
+                      onChange={(e) =>
+                        setForm({ ...form, apiKey: e.target.value })
+                      }
+                      placeholder="sk-... (optional for local Ollama / LM Studio)"
+                      className="w-full rounded-xl border border-zinc-300 bg-white py-2.5 pr-10 pl-3.5 text-sm text-zinc-900 placeholder-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder-zinc-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowKey((s) => !s)}
+                      aria-label={showKey ? "Hide API key" : "Show API key"}
+                      className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-md p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
                     >
-                      {filteredModels.length === 0 ? (
-                        <div className="px-3 py-2 text-xs text-zinc-400 dark:text-zinc-500">
-                          No matching models (custom value will be used)
-                        </div>
+                      {showKey ? (
+                        <EyeOff className="h-4 w-4" />
                       ) : (
-                        filteredModels.map((modelId) => {
-                          const selected = form.modelName === modelId;
-                          return (
-                            <button
-                              key={modelId}
-                              type="button"
-                              role="option"
-                              aria-selected={selected}
-                              onClick={() => {
-                                setForm((prev) => ({
-                                  ...prev,
-                                  modelName: modelId,
-                                }));
-                                setModelDropdownOpen(false);
-                                setModelFilterActive(false);
-                              }}
-                              className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-left text-sm transition-colors ${
-                                selected
-                                  ? "bg-indigo-50 font-medium text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
-                                  : "text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
-                              }`}
-                            >
-                              <span className="truncate font-mono text-xs">
-                                {modelId}
-                              </span>
-                              {selected && (
-                                <Check className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
-                              )}
-                            </button>
-                          );
-                        })
+                        <Eye className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Model Name */}
+                <div>
+                  <label
+                    htmlFor="model-name"
+                    className="block text-sm font-medium text-zinc-700 dark:text-zinc-200"
+                  >
+                    Model Name
+                  </label>
+                  <div className="mt-1.5 flex items-center gap-2">
+                    <div
+                      className="relative min-w-0 flex-1"
+                      ref={modelComboRef}
+                    >
+                      <input
+                        id="model-name"
+                        type="text"
+                        required
+                        role="combobox"
+                        aria-expanded={modelDropdownOpen}
+                        aria-autocomplete="list"
+                        autoComplete="off"
+                        value={form.modelName}
+                        onFocus={() => {
+                          if (availableModels.length > 0) {
+                            setModelDropdownOpen(true);
+                          }
+                        }}
+                        onChange={(e) => {
+                          setForm({ ...form, modelName: e.target.value });
+                          if (availableModels.length > 0) {
+                            setModelFilterActive(true);
+                            setModelDropdownOpen(true);
+                          }
+                        }}
+                        placeholder="gpt-4o-mini"
+                        className="w-full rounded-xl border border-zinc-300 bg-white py-2.5 pr-9 pl-3.5 text-sm text-zinc-900 placeholder-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder-zinc-500"
+                      />
+                      <button
+                        type="button"
+                        disabled={availableModels.length === 0}
+                        onClick={() => {
+                          setModelFilterActive(false);
+                          setModelDropdownOpen((open) => !open);
+                        }}
+                        aria-label="Toggle available models list"
+                        title={
+                          availableModels.length > 0
+                            ? "Show available models"
+                            : "Click Query to load available models"
+                        }
+                        className="absolute top-1/2 right-2 -translate-y-1/2 rounded-md p-1 text-zinc-400 transition-colors hover:text-zinc-700 disabled:opacity-35 dark:hover:text-zinc-200"
+                      >
+                        <ChevronDown
+                          className={`h-4 w-4 transition-transform ${
+                            modelDropdownOpen ? "rotate-180" : ""
+                          }`}
+                        />
+                      </button>
+
+                      {modelDropdownOpen && availableModels.length > 0 && (
+                        <div
+                          role="listbox"
+                          className="absolute right-0 left-0 z-20 mt-1.5 max-h-60 overflow-y-auto rounded-xl border border-zinc-200 bg-white p-1 shadow-xl ring-1 ring-black/5 dark:border-zinc-700 dark:bg-zinc-900"
+                        >
+                          {filteredModels.length === 0 ? (
+                            <div className="px-3 py-2 text-xs text-zinc-400 dark:text-zinc-500">
+                              No matching models (custom value will be used)
+                            </div>
+                          ) : (
+                            filteredModels.map((modelId) => {
+                              const selected = form.modelName === modelId;
+                              return (
+                                <button
+                                  key={modelId}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={selected}
+                                  onClick={() => {
+                                    setForm((prev) => ({
+                                      ...prev,
+                                      modelName: modelId,
+                                    }));
+                                    setModelDropdownOpen(false);
+                                    setModelFilterActive(false);
+                                  }}
+                                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-left text-sm transition-colors ${
+                                    selected
+                                      ? "bg-indigo-50 font-medium text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
+                                      : "text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                                  }`}
+                                >
+                                  <span className="truncate font-mono text-xs">
+                                    {modelId}
+                                  </span>
+                                  {selected && (
+                                    <Check className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                                  )}
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
                       )}
                     </div>
+
+                    <button
+                      type="button"
+                      disabled={queryingModels || !form.llmUrl.trim()}
+                      onClick={() => void handleQueryModels()}
+                      title="Query available models from the LLM API"
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                    >
+                      {queryingModels ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Search className="h-4 w-4" />
+                      )}
+                      {queryingModels ? "Querying…" : "Query"}
+                    </button>
+                  </div>
+
+                  {modelQueryNotice && (
+                    <p
+                      className={`mt-1.5 text-xs ${
+                        modelQueryNotice.ok
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : "text-red-600 dark:text-red-400"
+                      }`}
+                    >
+                      {modelQueryNotice.message}
+                    </p>
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  disabled={queryingModels || !form.llmUrl.trim()}
-                  onClick={() => void handleQueryModels()}
-                  title="Query available models from the LLM API"
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
-                >
-                  {queryingModels ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Search className="h-4 w-4" />
-                  )}
-                  {queryingModels ? "Querying…" : "Query"}
-                </button>
+                {/* Test connection */}
+                <div className="flex flex-wrap items-center gap-3 pt-1">
+                  <button
+                    type="button"
+                    disabled={
+                      testing || !form.llmUrl.trim() || !form.modelName.trim()
+                    }
+                    onClick={() => void handleTest()}
+                    className="inline-flex items-center gap-2 rounded-xl border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                  >
+                    {testing ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Zap className="h-4 w-4 text-amber-500" />
+                    )}
+                    Test Connection
+                  </button>
+                </div>
+
+                {testResult && (
+                  <div
+                    className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm ${
+                      testResult.ok
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+                        : "border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
+                    }`}
+                  >
+                    {testResult.ok ? (
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                    ) : (
+                      <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    )}
+                    <span className="break-words">{testResult.message}</span>
+                  </div>
+                )}
               </div>
+            </SettingsSection>
 
-              {modelQueryNotice && (
-                <p
-                  className={`mt-1.5 text-xs ${
-                    modelQueryNotice.ok
-                      ? "text-emerald-600 dark:text-emerald-400"
-                      : "text-red-600 dark:text-red-400"
-                  }`}
-                >
-                  {modelQueryNotice.message}
-                </p>
-              )}
-            </div>
-
-            {/* Optional Custom Instructions */}
-            <div>
-              <label
-                htmlFor="system-prompt"
-                className="block text-sm font-medium text-zinc-700 dark:text-zinc-200"
-              >
-                Custom Instructions{" "}
-                <span className="font-normal text-zinc-400">(optional)</span>
-              </label>
-              <textarea
-                id="system-prompt"
-                rows={3}
-                value={form.systemPrompt}
-                onChange={(e) =>
-                  setForm({ ...form, systemPrompt: e.target.value })
-                }
-                placeholder="e.g. Default to 720p MP4, or reply in Chinese."
-                className="mt-1.5 w-full resize-y rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm text-zinc-900 placeholder-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder-zinc-500"
-              />
-            </div>
-
-            {/* Workspace Folder */}
-            <div>
-              <label
-                htmlFor="workspace-path"
-                className="block text-sm font-medium text-zinc-700 dark:text-zinc-200"
-              >
-                Workspace Folder
-              </label>
-              <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                Where the agent downloads and works on files (defaults to Documents\YTD AI).
-              </p>
-              <div className="mt-1.5 flex flex-wrap gap-2">
-                <input
-                  id="workspace-path"
-                  type="text"
-                  value={form.workspacePath}
-                  onChange={(e) =>
-                    setForm({ ...form, workspacePath: e.target.value })
-                  }
-                  placeholder="Documents\YTD AI"
-                  className="min-w-0 flex-1 rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm text-zinc-900 placeholder-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder-zinc-500"
-                />
-                <button
-                  type="button"
-                  onClick={() => void handleBrowseWorkspace()}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
-                >
-                  <FolderSearch className="h-4 w-4" />
-                  Browse…
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleOpenWorkspace()}
-                  title="Open workspace folder in File Explorer"
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
-                >
-                  <FolderOpen className="h-4 w-4" />
-                  Open
-                </button>
-              </div>
-            </div>
-
-            {/* PowerShell Approval Policy */}
-            <div className="rounded-xl border border-zinc-200 bg-white/70 p-4 dark:border-zinc-800 dark:bg-zinc-950/50">
-              <div className="flex items-center justify-between gap-2">
+            {/* 2. Chat & Appearance */}
+            <SettingsSection
+              title="Chat & Appearance"
+              subtitle="Display mode, theme, and custom instructions"
+              badge={`${form.mode === "basic" ? "Basic" : "Advance"} · ${form.theme === "dark" ? "Dark" : "Light"}`}
+              icon={<SlidersHorizontal className="h-4 w-4" />}
+              open={openSections.chat}
+              onToggle={() => toggleSection("chat")}
+            >
+              <div className="space-y-5">
+                {/* Chat Display Mode */}
                 <div>
-                  <span className="flex items-center gap-1.5 text-sm font-medium text-zinc-700 dark:text-zinc-200">
-                    <ShieldCheck className="h-4 w-4 text-indigo-500" />
-                    PowerShell Command Approval
+                  <span className="block text-sm font-medium text-zinc-700 dark:text-zinc-200">
+                    Display Mode
                   </span>
                   <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                    Saved in settings.json. Session approvals reset when YTD AI
-                    closes.
+                    Choose between a clean progress bar (Basic) or detailed tool
+                    call cards (Advance).
                   </p>
+                  <div className="mt-1.5 grid grid-cols-2 gap-2.5">
+                    {(
+                      [
+                        {
+                          id: "basic",
+                          label: "Basic",
+                          desc: "Show a clean progress bar",
+                        },
+                        {
+                          id: "advance",
+                          label: "Advance",
+                          desc: "Show tool calls & outputs",
+                        },
+                      ] as { id: AppMode; label: string; desc: string }[]
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setForm({ ...form, mode: opt.id })}
+                        className={`rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+                          form.mode === opt.id
+                            ? "border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
+                            : "border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                        }`}
+                      >
+                        <div className="text-sm font-medium">{opt.label}</div>
+                        <div className="mt-0.5 text-xs opacity-75">
+                          {opt.desc}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
 
-              {sessionPowershellApproved && (
-                <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs text-indigo-700 dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-300">
-                  <span>
-                    &ldquo;Allow for This Session&rdquo; is currently active.
+                {/* Theme */}
+                <div>
+                  <span className="block text-sm font-medium text-zinc-700 dark:text-zinc-200">
+                    Theme
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => void revokeSessionPowershellApproval()}
-                    className="rounded-md bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-500"
-                  >
-                    Revoke
-                  </button>
+                  <div className="mt-1.5 grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setForm({ ...form, theme: "dark" })}
+                      className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2 text-sm font-medium transition-colors ${
+                        form.theme === "dark"
+                          ? "border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
+                          : "border-zinc-300 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400"
+                      }`}
+                    >
+                      <Moon className="h-4 w-4" />
+                      Dark
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setForm({ ...form, theme: "light" })}
+                      className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2 text-sm font-medium transition-colors ${
+                        form.theme === "light"
+                          ? "border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
+                          : "border-zinc-300 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400"
+                      }`}
+                    >
+                      <Sun className="h-4 w-4" />
+                      Light
+                    </button>
+                  </div>
                 </div>
-              )}
 
-              <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
-                {(
-                  [
-                    {
-                      id: "ask",
-                      label: "Always Ask",
-                      desc: "Prompt on every command",
-                    },
-                    {
-                      id: "allowlist",
-                      label: "Safe Allowlist",
-                      desc: "Auto-run listed commands",
-                    },
-                    {
-                      id: "always_allow",
-                      label: "Always Allow",
-                      desc: "Never prompt in workspace",
-                    },
-                  ] as {
-                    id: PowerShellApprovalMode;
-                    label: string;
-                    desc: string;
-                  }[]
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() =>
-                      setForm({ ...form, powershellApprovalMode: opt.id })
-                    }
-                    className={`rounded-xl border px-3 py-2 text-left transition-colors ${
-                      form.powershellApprovalMode === opt.id
-                        ? "border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
-                        : "border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
-                    }`}
-                  >
-                    <div className="text-xs font-semibold">{opt.label}</div>
-                    <div className="mt-0.5 text-[11px] opacity-75">
-                      {opt.desc}
-                    </div>
-                  </button>
-                ))}
-              </div>
-
-              {form.powershellApprovalMode === "allowlist" && (
-                <div className="mt-3">
+                {/* Optional Custom Instructions */}
+                <div>
                   <label
-                    htmlFor="ps-allowlist"
-                    className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
+                    htmlFor="system-prompt"
+                    className="block text-sm font-medium text-zinc-700 dark:text-zinc-200"
                   >
-                    Safe Command Prefixes (one per line)
+                    Custom Instructions{" "}
+                    <span className="font-normal text-zinc-400">
+                      (optional)
+                    </span>
                   </label>
                   <textarea
-                    id="ps-allowlist"
-                    rows={4}
-                    value={allowlistText}
-                    onChange={(e) => setAllowlistText(e.target.value)}
-                    placeholder={"Get-ChildItem\ndir\ngit status"}
-                    className="mt-1 w-full resize-y rounded-xl border border-zinc-300 bg-white px-3 py-2 font-mono text-xs text-zinc-900 placeholder-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    id="system-prompt"
+                    rows={3}
+                    value={form.systemPrompt}
+                    onChange={(e) =>
+                      setForm({ ...form, systemPrompt: e.target.value })
+                    }
+                    placeholder="e.g. Default to 720p MP4, or reply in Chinese."
+                    className="mt-1.5 w-full resize-y rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm text-zinc-900 placeholder-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder-zinc-500"
                   />
-                  <p className="mt-1 text-[11px] text-zinc-400 dark:text-zinc-500">
-                    Piped commands (<code>|</code>) auto-run only when every
-                    stage is allowlisted. Chaining or redirection (
-                    <code>;</code>, <code>&amp;</code>, <code>&gt;</code>,{" "}
-                    <code>$(</code>) always prompt for approval.
-                  </p>
                 </div>
-              )}
-            </div>
+              </div>
+            </SettingsSection>
 
-            {/* Chat Display Mode */}
-            <div>
-              <span className="block text-sm font-medium text-zinc-700 dark:text-zinc-200">
-                Display Mode
-              </span>
-              <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                Choose between a clean progress bar (Basic) or detailed tool
-                call cards (Advance).
-              </p>
-              <div className="mt-1.5 grid grid-cols-2 gap-2.5">
-                {(
-                  [
-                    {
-                      id: "basic",
-                      label: "Basic",
-                      desc: "Show a clean progress bar",
-                    },
-                    {
-                      id: "advance",
-                      label: "Advance",
-                      desc: "Show tool calls & outputs",
-                    },
-                  ] as { id: AppMode; label: string; desc: string }[]
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setForm({ ...form, mode: opt.id })}
-                    className={`rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
-                      form.mode === opt.id
-                        ? "border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
-                        : "border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
-                    }`}
+            {/* 3. Workspace & Agent */}
+            <SettingsSection
+              title="Workspace & Agent"
+              subtitle="Workspace folder, max tool rounds, and PowerShell approvals"
+              badge={`Max ${form.maxToolRounds} rounds`}
+              icon={<Wrench className="h-4 w-4" />}
+              open={openSections.workspace}
+              onToggle={() => toggleSection("workspace")}
+            >
+              <div className="space-y-5">
+                {/* Workspace Folder */}
+                <div>
+                  <label
+                    htmlFor="workspace-path"
+                    className="block text-sm font-medium text-zinc-700 dark:text-zinc-200"
                   >
-                    <div className="text-sm font-medium">{opt.label}</div>
-                    <div className="mt-0.5 text-xs opacity-75">{opt.desc}</div>
-                  </button>
-                ))}
+                    Workspace Folder
+                  </label>
+                  <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                    Where the agent downloads and works on files (defaults to
+                    Documents\YTD AI).
+                  </p>
+                  <div className="mt-1.5 flex flex-wrap gap-2">
+                    <input
+                      id="workspace-path"
+                      type="text"
+                      value={form.workspacePath}
+                      onChange={(e) =>
+                        setForm({ ...form, workspacePath: e.target.value })
+                      }
+                      placeholder="Documents\YTD AI"
+                      className="min-w-0 flex-1 rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm text-zinc-900 placeholder-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder-zinc-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleBrowseWorkspace()}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                    >
+                      <FolderSearch className="h-4 w-4" />
+                      Browse…
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenWorkspace()}
+                      title="Open workspace folder in File Explorer"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                    >
+                      <FolderOpen className="h-4 w-4" />
+                      Open
+                    </button>
+                  </div>
+                </div>
+
+                {/* Max Tool Rounds */}
+                <div>
+                  <label
+                    htmlFor="max-tool-rounds"
+                    className="block text-sm font-medium text-zinc-700 dark:text-zinc-200"
+                  >
+                    Max Tool Rounds
+                  </label>
+                  <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                    Maximum tool-calling steps per message (1–100, default 20).
+                    Increase for complex multi-file workflows.
+                  </p>
+                  <input
+                    id="max-tool-rounds"
+                    type="number"
+                    min={1}
+                    max={100}
+                    step={1}
+                    value={form.maxToolRounds}
+                    onChange={(e) => {
+                      const val = parseInt(e.target.value, 10);
+                      setForm({
+                        ...form,
+                        maxToolRounds: Number.isNaN(val) ? 20 : val,
+                      });
+                    }}
+                    className="mt-1.5 w-32 rounded-xl border border-zinc-300 bg-white px-3.5 py-2 text-sm text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                </div>
+
+                {/* PowerShell Approval Policy */}
+                <div className="rounded-xl border border-zinc-200 bg-white/70 p-4 dark:border-zinc-800 dark:bg-zinc-950/50">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <span className="flex items-center gap-1.5 text-sm font-medium text-zinc-700 dark:text-zinc-200">
+                        <ShieldCheck className="h-4 w-4 text-indigo-500" />
+                        PowerShell Command Approval
+                      </span>
+                      <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                        Saved in settings.json. Session approvals reset when YTD
+                        AI closes.
+                      </p>
+                    </div>
+                  </div>
+
+                  {sessionPowershellApproved && (
+                    <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs text-indigo-700 dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-300">
+                      <span>
+                        &ldquo;Allow for This Session&rdquo; is currently
+                        active.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void revokeSessionPowershellApproval()}
+                        className="rounded-md bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-500"
+                      >
+                        Revoke
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    {(
+                      [
+                        {
+                          id: "ask",
+                          label: "Always Ask",
+                          desc: "Prompt on every command",
+                        },
+                        {
+                          id: "allowlist",
+                          label: "Safe Allowlist",
+                          desc: "Auto-run listed commands",
+                        },
+                        {
+                          id: "always_allow",
+                          label: "Always Allow",
+                          desc: "Never prompt in workspace",
+                        },
+                      ] as {
+                        id: PowerShellApprovalMode;
+                        label: string;
+                        desc: string;
+                      }[]
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          setForm({ ...form, powershellApprovalMode: opt.id })
+                        }
+                        className={`rounded-xl border px-3 py-2 text-left transition-colors ${
+                          form.powershellApprovalMode === opt.id
+                            ? "border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
+                            : "border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                        }`}
+                      >
+                        <div className="text-xs font-semibold">{opt.label}</div>
+                        <div className="mt-0.5 text-[11px] opacity-75">
+                          {opt.desc}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+
+                  {form.powershellApprovalMode === "allowlist" && (
+                    <div className="mt-3">
+                      <label
+                        htmlFor="ps-allowlist"
+                        className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
+                      >
+                        Safe Command Prefixes (one per line)
+                      </label>
+                      <textarea
+                        id="ps-allowlist"
+                        rows={4}
+                        value={allowlistText}
+                        onChange={(e) => setAllowlistText(e.target.value)}
+                        placeholder={"Get-ChildItem\ndir\ngit status"}
+                        className="mt-1 w-full resize-y rounded-xl border border-zinc-300 bg-white px-3 py-2 font-mono text-xs text-zinc-900 placeholder-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                      />
+                      <p className="mt-1 text-[11px] text-zinc-400 dark:text-zinc-500">
+                        Piped commands (<code>|</code>) auto-run only when every
+                        stage is allowlisted. Chaining or redirection (
+                        <code>;</code>, <code>&amp;</code>, <code>&gt;</code>,{" "}
+                        <code>$(</code>) always prompt for approval.
+                      </p>
+                    </div>
+                  )}
+                </div>
               </div>
+            </SettingsSection>
+          </form>
+
+          {/* 4. Dependencies */}
+          <SettingsSection
+            title="Dependencies"
+            subtitle="Managed yt-dlp, ffmpeg, ffprobe, and deno binaries"
+            badge={depsBadge}
+            icon={<Package className="h-4 w-4" />}
+            open={openSections.dependencies}
+            onToggle={() => toggleSection("dependencies")}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                {depsStatus
+                  ? depsStatus.allInstalled
+                    ? `All ${depsStatus.total} dependencies are installed and ready.`
+                    : `${depsStatus.installed} of ${depsStatus.total} dependencies installed.`
+                  : "Download or update managed skill executables."}
+              </p>
+
+              <button
+                type="button"
+                disabled={depsSyncing}
+                onClick={() => void handleSyncDependencies()}
+                className="inline-flex items-center gap-2 rounded-xl border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+              >
+                {depsSyncing ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Download className="h-4 w-4" />
+                )}
+                {depsSyncing ? "Updating…" : "Download / Update Dependencies"}
+              </button>
             </div>
 
-            {/* Theme */}
-            <div>
-              <span className="block text-sm font-medium text-zinc-700 dark:text-zinc-200">
-                Theme
-              </span>
-              <div className="mt-1.5 grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setForm({ ...form, theme: "dark" })}
-                  className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2 text-sm font-medium transition-colors ${
-                    form.theme === "dark"
-                      ? "border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
-                      : "border-zinc-300 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400"
-                  }`}
-                >
-                  <Moon className="h-4 w-4" />
-                  Dark
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setForm({ ...form, theme: "light" })}
-                  className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2 text-sm font-medium transition-colors ${
-                    form.theme === "light"
-                      ? "border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
-                      : "border-zinc-300 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400"
-                  }`}
-                >
-                  <Sun className="h-4 w-4" />
-                  Light
-                </button>
+            {depsSyncing && depsProgressText && (
+              <div className="mt-3 space-y-1.5">
+                <div className="flex justify-between text-xs text-zinc-600 dark:text-zinc-300">
+                  <span>{depsProgressText}</span>
+                  {depsProgressPct !== null && (
+                    <span className="font-mono">{depsProgressPct}%</span>
+                  )}
+                </div>
+                {depsProgressPct !== null && (
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+                    <div
+                      className="h-full bg-indigo-600 transition-all"
+                      style={{ width: `${depsProgressPct}%` }}
+                    />
+                  </div>
+                )}
               </div>
-            </div>
+            )}
 
-            {/* Test connection result */}
-            {testResult && (
+            {depsNotice && !depsSyncing && (
               <div
-                className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm ${
-                  testResult.ok
-                    ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+                className={`mt-3 flex items-start gap-2 rounded-xl border px-3 py-2 text-xs ${
+                  depsNotice.ok
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
                     : "border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
                 }`}
               >
-                {testResult.ok ? (
+                {depsNotice.ok ? (
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
                 ) : (
                   <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
                 )}
-                <span className="break-words">{testResult.message}</span>
+                <span className="break-words">{depsNotice.message}</span>
+              </div>
+            )}
+          </SettingsSection>
+
+          {/* 5. App Updates */}
+          <SettingsSection
+            title="App Updates"
+            subtitle="Check for new YTD AI releases"
+            badge={updatesBadge}
+            icon={<Sparkles className="h-4 w-4" />}
+            open={openSections.updates}
+            onToggle={() => toggleSection("updates")}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Current version:{" "}
+                <span className="font-mono text-zinc-700 dark:text-zinc-300">
+                  v{currentVersion || "0.1.1"}
+                </span>
+              </p>
+
+              <div className="flex items-center gap-2">
+                {updateStatus === "available" && (
+                  <button
+                    type="button"
+                    onClick={() => void installUpdate()}
+                    className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition-colors hover:bg-indigo-500"
+                  >
+                    <Download className="h-4 w-4" />
+                    Install v{availableVersion}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={
+                    updateStatus === "checking" ||
+                    updateStatus === "downloading"
+                  }
+                  onClick={() => void checkForUpdates(false)}
+                  className="inline-flex items-center gap-2 rounded-xl border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                >
+                  <RefreshCw
+                    className={`h-4 w-4 ${
+                      updateStatus === "checking" ? "animate-spin" : ""
+                    }`}
+                  />
+                  {updateStatus === "checking"
+                    ? "Checking…"
+                    : "Check for Updates"}
+                </button>
+              </div>
+            </div>
+
+            {updateStatus === "up_to_date" && (
+              <div className="mt-3 flex items-center gap-2 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                <CheckCircle2 className="h-4 w-4" />
+                You&apos;re up to date!
               </div>
             )}
 
-            {/* Action buttons */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-              <button
-                type="button"
-                disabled={testing || !form.llmUrl.trim() || !form.modelName.trim()}
-                onClick={() => void handleTest()}
-                className="inline-flex items-center gap-2 rounded-xl border border-zinc-300 bg-white px-4 py-2.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
-              >
-                {testing ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Zap className="h-4 w-4 text-amber-500" />
-                )}
-                Test Connection
-              </button>
-
-              <div className="flex items-center gap-3">
-                {savedNotice && (
-                  <span className="flex items-center gap-1 text-sm font-medium text-emerald-600 dark:text-emerald-400">
-                    <CheckCircle2 className="h-4 w-4" />
-                    Saved
-                  </span>
-                )}
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white shadow-xs transition-colors hover:bg-indigo-500 disabled:opacity-50"
-                >
-                  {saving ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Save className="h-4 w-4" />
-                  )}
-                  Save Settings
-                </button>
-              </div>
-            </div>
-          </form>
-        </div>
-
-        {/* Dependencies Card */}
-        <div className="mt-5 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/60">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-                Dependencies
-              </h3>
-              <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                {depsStatus
-                  ? depsStatus.allInstalled
-                    ? `All ${depsStatus.total} dependencies ready`
-                    : `${depsStatus.installed}/${depsStatus.total} installed`
-                  : "Managed skill executables"}
-              </p>
-            </div>
-
-            <button
-              type="button"
-              disabled={depsSyncing}
-              onClick={() => void handleSyncDependencies()}
-              className="inline-flex items-center gap-2 rounded-xl border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
-            >
-              {depsSyncing ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Download className="h-4 w-4" />
-              )}
-              {depsSyncing ? "Updating…" : "Download / Update Dependencies"}
-            </button>
-          </div>
-
-          {depsSyncing && depsProgressText && (
-            <div className="mt-3 space-y-1.5">
-              <div className="flex justify-between text-xs text-zinc-600 dark:text-zinc-300">
-                <span>{depsProgressText}</span>
-                {depsProgressPct !== null && (
-                  <span className="font-mono">{depsProgressPct}%</span>
+            {updateStatus === "available" && (
+              <div className="mt-3 rounded-xl border border-indigo-200 bg-indigo-50 p-3 text-xs text-indigo-800 dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-200">
+                <div className="font-semibold">
+                  Version v{availableVersion} is ready to install.
+                </div>
+                {releaseNotes && (
+                  <p className="mt-1 whitespace-pre-wrap opacity-90">
+                    {releaseNotes}
+                  </p>
                 )}
               </div>
-              {depsProgressPct !== null && (
+            )}
+
+            {updateStatus === "downloading" && (
+              <div className="mt-3 space-y-1.5">
+                <div className="flex justify-between text-xs text-zinc-600 dark:text-zinc-300">
+                  <span>Downloading v{availableVersion}…</span>
+                  <span className="font-mono">{updateProgress}%</span>
+                </div>
                 <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
                   <div
                     className="h-full bg-indigo-600 transition-all"
-                    style={{ width: `${depsProgressPct}%` }}
+                    style={{ width: `${updateProgress}%` }}
                   />
                 </div>
-              )}
-            </div>
-          )}
+              </div>
+            )}
 
-          {depsNotice && !depsSyncing && (
-            <div
-              className={`mt-3 flex items-start gap-2 rounded-xl border px-3 py-2 text-xs ${
-                depsNotice.ok
-                  ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
-                  : "border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
-              }`}
-            >
-              {depsNotice.ok ? (
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-              ) : (
+            {updateStatus === "error" && updateError && (
+              <div className="mt-3 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
                 <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              )}
-              <span className="break-words">{depsNotice.message}</span>
-            </div>
-          )}
-        </div>
-
-        {/* App Updates Card */}
-        <div className="mt-5 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/60">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-                App Updates
-              </h3>
-              <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                Current version:{" "}
-                <span className="font-mono text-zinc-700 dark:text-zinc-300">
-                  v{currentVersion || "0.1.0"}
-                </span>
-              </p>
-            </div>
-
-            <div className="flex items-center gap-2">
-              {updateStatus === "available" && (
-                <button
-                  type="button"
-                  onClick={() => void installUpdate()}
-                  className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition-colors hover:bg-indigo-500"
-                >
-                  <Download className="h-4 w-4" />
-                  Install v{availableVersion}
-                </button>
-              )}
-              <button
-                type="button"
-                disabled={
-                  updateStatus === "checking" || updateStatus === "downloading"
-                }
-                onClick={() => void checkForUpdates(false)}
-                className="inline-flex items-center gap-2 rounded-xl border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
-              >
-                <RefreshCw
-                  className={`h-4 w-4 ${
-                    updateStatus === "checking" ? "animate-spin" : ""
-                  }`}
-                />
-                {updateStatus === "checking"
-                  ? "Checking…"
-                  : "Check for Updates"}
-              </button>
-            </div>
-          </div>
-
-          {updateStatus === "up_to_date" && (
-            <div className="mt-3 flex items-center gap-2 text-xs font-medium text-emerald-600 dark:text-emerald-400">
-              <CheckCircle2 className="h-4 w-4" />
-              You&apos;re up to date!
-            </div>
-          )}
-
-          {updateStatus === "available" && (
-            <div className="mt-3 rounded-xl border border-indigo-200 bg-indigo-50 p-3 text-xs text-indigo-800 dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-200">
-              <div className="font-semibold">
-                Version v{availableVersion} is ready to install.
+                <span className="break-words">{updateError}</span>
               </div>
-              {releaseNotes && (
-                <p className="mt-1 whitespace-pre-wrap opacity-90">
-                  {releaseNotes}
-                </p>
-              )}
-            </div>
-          )}
-
-          {updateStatus === "downloading" && (
-            <div className="mt-3 space-y-1.5">
-              <div className="flex justify-between text-xs text-zinc-600 dark:text-zinc-300">
-                <span>Downloading v{availableVersion}…</span>
-                <span className="font-mono">{updateProgress}%</span>
-              </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
-                <div
-                  className="h-full bg-indigo-600 transition-all"
-                  style={{ width: `${updateProgress}%` }}
-                />
-              </div>
-            </div>
-          )}
-
-          {updateStatus === "error" && updateError && (
-            <div className="mt-3 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
-              <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span className="break-words">{updateError}</span>
-            </div>
-          )}
-        </div>
+            )}
+          </SettingsSection>
         </div>
       </div>
     </div>

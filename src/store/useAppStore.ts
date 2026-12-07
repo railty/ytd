@@ -79,6 +79,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     "git branch",
   ],
   powershellTimeoutSecs: 300,
+  maxToolRounds: 20,
   dependencies: [],
 };
 

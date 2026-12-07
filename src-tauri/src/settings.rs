@@ -37,6 +37,8 @@ pub struct AppSettings {
     pub powershell_allowlist: Vec<String>,
     #[serde(default = "default_powershell_timeout_secs")]
     pub powershell_timeout_secs: u64,
+    #[serde(default = "default_max_tool_rounds")]
+    pub max_tool_rounds: usize,
     #[serde(default = "default_dependencies")]
     pub dependencies: Vec<DependencySpec>,
 }
@@ -94,6 +96,10 @@ pub fn default_powershell_timeout_secs() -> u64 {
     300
 }
 
+pub fn default_max_tool_rounds() -> usize {
+    20
+}
+
 pub fn default_dependencies() -> Vec<DependencySpec> {
     vec![
         DependencySpec {
@@ -127,6 +133,7 @@ impl Default for AppSettings {
             powershell_approval_mode: default_powershell_approval_mode(),
             powershell_allowlist: default_powershell_allowlist(),
             powershell_timeout_secs: default_powershell_timeout_secs(),
+            max_tool_rounds: default_max_tool_rounds(),
             dependencies: default_dependencies(),
         }
     }
@@ -151,6 +158,7 @@ pub fn load_settings(app: &AppHandle) -> Result<AppSettings, String> {
         let raw = fs::read_to_string(&path)
             .map_err(|e| format!("Failed to read settings file: {e}"))?;
         if !raw.contains("powershellTimeoutSecs")
+            || !raw.contains("maxToolRounds")
             || !raw.contains("dependencies")
             || !raw.contains("\"mode\"")
         {
@@ -185,6 +193,12 @@ pub fn load_settings(app: &AppHandle) -> Result<AppSettings, String> {
         needs_save = true;
     }
 
+    let clamped_rounds = settings.max_tool_rounds.clamp(1, 100);
+    if clamped_rounds != settings.max_tool_rounds {
+        settings.max_tool_rounds = clamped_rounds;
+        needs_save = true;
+    }
+
     let _ = workspace::ensure_workspace_dir(app, &settings.workspace_path);
 
     if needs_save {
@@ -211,6 +225,7 @@ pub fn save_settings(app: &AppHandle, settings: &AppSettings) -> Result<(), Stri
         to_save.powershell_approval_mode = default_powershell_approval_mode();
     }
     to_save.powershell_timeout_secs = to_save.powershell_timeout_secs.clamp(5, 3600);
+    to_save.max_tool_rounds = to_save.max_tool_rounds.clamp(1, 100);
     to_save.powershell_allowlist = to_save
         .powershell_allowlist
         .into_iter()
