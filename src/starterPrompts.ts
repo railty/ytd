@@ -127,6 +127,11 @@ export const STARTER_PROMPT_GROUPS: StarterPromptGroup[] = [
         fill: "Dub the full 'video.mp4' into Chinese using 'video.zh.srt' while keeping the original BGM and lossless video.",
       },
       {
+        label: "Dub a video with a custom glossary / dictionary",
+        hint: "Enforces preferred terms & avoids wrong translations",
+        fill: "Dub into Chinese. Use this glossary: sister = 姐姐 (never 妹妹), Gilla = 吉拉, keep Slat as-is.",
+      },
+      {
         label: "Re-roll a single dubbed line with a new seed",
         hint: "Edit line number before sending",
         fill: "Regenerate line 0012 in 'dub_scratch/zh_lines' with seed 456 and re-assemble the dubbed audio and MP4.",

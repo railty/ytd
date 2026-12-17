@@ -7,10 +7,12 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::time::Instant;
 
 const MAX_READ_BYTES: usize = 200_000;
 const MAX_DOWNLOAD_BYTES: usize = 100 * 1024 * 1024; // 100 MB
@@ -20,6 +22,7 @@ const MAX_SHELL_OUTPUT_CHARS: usize = 24_000;
 pub struct ToolProgressUpdate {
     pub percent: Option<f64>,
     pub label: Option<String>,
+    pub eta_secs: Option<u64>,
 }
 
 pub struct ToolContext<'a> {
@@ -413,7 +416,112 @@ fn parse_ffmpeg_time(line: &str) -> Option<(f64, String)> {
     Some((secs, short))
 }
 
-fn parse_ytdlp_download_percent(line: &str) -> Option<f64> {
+fn parse_clock_seconds(token: &str) -> Option<u64> {
+    let clean = token.trim().trim_end_matches([',', ';', ')', ']']);
+    if clean.is_empty() || clean.contains('?') {
+        return None;
+    }
+    let parts: Vec<&str> = clean.split(':').collect();
+    match parts.as_slice() {
+        [m, s] => {
+            let mins: u64 = m.parse().ok()?;
+            let secs: f64 = s.parse().ok()?;
+            if secs.is_finite() && secs >= 0.0 {
+                Some(mins.saturating_mul(60).saturating_add(secs.round() as u64))
+            } else {
+                None
+            }
+        }
+        [h, m, s] => {
+            let hours: u64 = h.parse().ok()?;
+            let mins: u64 = m.parse().ok()?;
+            let secs: f64 = s.parse().ok()?;
+            if secs.is_finite() && secs >= 0.0 {
+                Some(
+                    hours
+                        .saturating_mul(3600)
+                        .saturating_add(mins.saturating_mul(60))
+                        .saturating_add(secs.round() as u64),
+                )
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn parse_ytd_progress(line: &str) -> Option<ToolProgressUpdate> {
+    let rest = line.trim().strip_prefix("[YTD_PROGRESS]")?.trim();
+    let mut parts = rest.splitn(3, '|');
+    let pct_tok = parts.next()?.trim();
+    let eta_tok = parts.next()?.trim();
+    let label_tok = parts.next().map(str::trim).filter(|s| !s.is_empty());
+
+    let percent = if pct_tok.is_empty() || pct_tok == "-" {
+        None
+    } else {
+        pct_tok
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.0, 100.0))
+    };
+
+    let eta_secs = if eta_tok.is_empty() || eta_tok == "-" {
+        None
+    } else {
+        eta_tok.parse::<u64>().ok()
+    };
+
+    Some(ToolProgressUpdate {
+        percent,
+        label: label_tok.map(str::to_string),
+        eta_secs,
+    })
+}
+
+fn parse_tqdm_progress(line: &str) -> Option<ToolProgressUpdate> {
+    let trimmed = line.trim();
+    let bar_idx = trimmed.find("%|")?;
+    let before = trimmed[..bar_idx].trim_end();
+    let num_start = before
+        .rfind(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let pct: f64 = before[num_start..].parse().ok()?;
+    if !pct.is_finite() {
+        return None;
+    }
+
+    let prefix = before[..num_start]
+        .trim()
+        .trim_end_matches(':')
+        .trim();
+    let label = if !prefix.is_empty() && prefix.len() <= 60 {
+        Some(format!("{prefix}…"))
+    } else {
+        None
+    };
+
+    // tqdm suffix looks like: [00:32<00:39, 3.85seconds/s]
+    let after_bar = &trimmed[bar_idx + 2..];
+    let eta_secs = after_bar.rfind('[').and_then(|bracket_idx| {
+        let inside = &after_bar[bracket_idx + 1..];
+        let lt_idx = inside.find('<')?;
+        let eta_part = &inside[lt_idx + 1..];
+        let token = eta_part.split([',', ']', ' ']).next()?;
+        parse_clock_seconds(token)
+    });
+
+    Some(ToolProgressUpdate {
+        percent: Some(pct.clamp(0.0, 100.0)),
+        label,
+        eta_secs,
+    })
+}
+
+fn parse_ytdlp_download(line: &str) -> Option<(f64, Option<u64>)> {
     let trimmed = line.trim();
     if !trimmed.starts_with("[download]") {
         return None;
@@ -422,11 +530,14 @@ fn parse_ytdlp_download_percent(line: &str) -> Option<f64> {
     let pct_idx = after.find('%')?;
     let num_str = after[..pct_idx].trim();
     let val: f64 = num_str.parse().ok()?;
-    if val.is_finite() {
-        Some(val.clamp(0.0, 100.0))
-    } else {
-        None
+    if !val.is_finite() {
+        return None;
     }
+    let eta_secs = after.find("ETA ").and_then(|eta_idx| {
+        let token = after[eta_idx + 4..].split_whitespace().next()?;
+        parse_clock_seconds(token)
+    });
+    Some((val.clamp(0.0, 100.0), eta_secs))
 }
 
 fn parse_progress_from_line(
@@ -438,10 +549,15 @@ fn parse_progress_from_line(
         return None;
     }
 
-    if let Some(pct) = parse_ytdlp_download_percent(trimmed) {
+    if let Some(update) = parse_ytd_progress(trimmed) {
+        return Some(update);
+    }
+
+    if let Some((pct, eta_secs)) = parse_ytdlp_download(trimmed) {
         return Some(ToolProgressUpdate {
             percent: Some(pct),
             label: Some("Downloading…".to_string()),
+            eta_secs,
         });
     }
 
@@ -449,30 +565,35 @@ fn parse_progress_from_line(
         return Some(ToolProgressUpdate {
             percent: Some(0.0),
             label: Some("Downloading…".to_string()),
+            eta_secs: None,
         });
     }
     if trimmed.starts_with("[ExtractAudio]") {
         return Some(ToolProgressUpdate {
             percent: None,
             label: Some("Extracting audio…".to_string()),
+            eta_secs: None,
         });
     }
     if trimmed.starts_with("[Merger]") {
         return Some(ToolProgressUpdate {
             percent: None,
             label: Some("Merging video & audio…".to_string()),
+            eta_secs: None,
         });
     }
     if trimmed.starts_with("[SubtitlesConvertor]") || trimmed.starts_with("[EmbedSubtitle]") {
         return Some(ToolProgressUpdate {
             percent: None,
             label: Some("Processing subtitles…".to_string()),
+            eta_secs: None,
         });
     }
     if trimmed.starts_with("[Metadata]") || trimmed.starts_with("[EmbedThumbnail]") {
         return Some(ToolProgressUpdate {
             percent: None,
             label: Some("Embedding metadata…".to_string()),
+            eta_secs: None,
         });
     }
 
@@ -489,13 +610,19 @@ fn parse_progress_from_line(
                 return Some(ToolProgressUpdate {
                     percent: Some(pct),
                     label: Some("Processing media…".to_string()),
+                    eta_secs: None,
                 });
             }
         }
         return Some(ToolProgressUpdate {
             percent: None,
             label: Some(format!("Processing media ({short_time})…")),
+            eta_secs: None,
         });
+    }
+
+    if let Some(update) = parse_tqdm_progress(trimmed) {
+        return Some(update);
     }
 
     None
@@ -503,8 +630,14 @@ fn parse_progress_from_line(
 
 fn is_intermediate_progress_line(line: &str) -> bool {
     let trimmed = line.trim();
-    if let Some(pct) = parse_ytdlp_download_percent(trimmed) {
+    if trimmed.starts_with("[YTD_PROGRESS]") {
+        return true;
+    }
+    if let Some((pct, _)) = parse_ytdlp_download(trimmed) {
         return pct < 100.0;
+    }
+    if let Some(update) = parse_tqdm_progress(trimmed) {
+        return update.percent.map_or(false, |p| p < 100.0);
     }
     false
 }
@@ -513,26 +646,26 @@ async fn read_stream_with_progress<R: AsyncRead + Unpin>(
     mut reader: R,
     progress_tx: Option<mpsc::UnboundedSender<ToolProgressUpdate>>,
     ffmpeg_duration: Arc<Mutex<Option<f64>>>,
+    last_activity_ms: Arc<AtomicU64>,
+    started: Instant,
 ) -> String {
     let mut buf = [0u8; 4096];
     let mut pending = Vec::<u8>::new();
     let mut collected = String::new();
-    let mut last_pct: Option<i32> = None;
+    let mut last_sent: Option<(Option<i32>, Option<u64>, Option<String>)> = None;
 
     let mut process_line = async |raw_line: &[u8]| {
         let line = String::from_utf8_lossy(raw_line);
         if let Some(ref tx) = progress_tx {
             let mut dur = ffmpeg_duration.lock().await;
             if let Some(update) = parse_progress_from_line(&line, &mut dur) {
-                let rounded = update.percent.map(|p| p.round() as i32);
-                let should_send = match rounded {
-                    Some(r) => last_pct != Some(r),
-                    None => true,
-                };
-                if should_send {
-                    if rounded.is_some() {
-                        last_pct = rounded;
-                    }
+                let key = (
+                    update.percent.map(|p| p.round() as i32),
+                    update.eta_secs,
+                    update.label.clone(),
+                );
+                if last_sent.as_ref() != Some(&key) {
+                    last_sent = Some(key);
                     let _ = tx.send(update);
                 }
             }
@@ -549,6 +682,7 @@ async fn read_stream_with_progress<R: AsyncRead + Unpin>(
         match reader.read(&mut buf).await {
             Ok(0) => break,
             Ok(n) => {
+                last_activity_ms.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
                 for &b in &buf[..n] {
                     if b == b'\n' || b == b'\r' {
                         if !pending.is_empty() {
@@ -569,6 +703,34 @@ async fn read_stream_with_progress<R: AsyncRead + Unpin>(
     }
 
     collected
+}
+
+async fn run_with_inactivity_timeout<F, T>(
+    fut: F,
+    last_activity_ms: Arc<AtomicU64>,
+    started: Instant,
+    inactivity_timeout_secs: u64,
+    timeout_err: String,
+) -> Result<T, String>
+where
+    F: std::future::Future<Output = Result<T, String>>,
+{
+    let timeout_ms = inactivity_timeout_secs.saturating_mul(1000);
+    let stall_fut = async {
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            let last_ms = last_activity_ms.load(Ordering::Relaxed);
+            if elapsed_ms.saturating_sub(last_ms) >= timeout_ms {
+                break;
+            }
+        }
+    };
+
+    tokio::select! {
+        res = fut => res,
+        _ = stall_fut => Err(timeout_err),
+    }
 }
 
 fn strip_simple_tags(input: &str) -> String {
@@ -873,6 +1035,7 @@ pub async fn execute_workspace_tool(
 
             let mut total: usize = 0;
             let mut last_pct: i32 = -1;
+            let dl_started = Instant::now();
             let mut stream = resp.bytes_stream();
             while let Some(chunk) = stream.next().await {
                 let bytes = chunk.map_err(|e| format!("Error reading download stream: {e}"))?;
@@ -891,9 +1054,22 @@ pub async fn execute_workspace_tool(
                         let rounded = pct.round() as i32;
                         if rounded != last_pct {
                             last_pct = rounded;
+                            let elapsed = dl_started.elapsed().as_secs_f64();
+                            let eta_secs = if elapsed >= 1.0 && total > 0 && (total as u64) < expected {
+                                let remaining = (expected as f64) - (total as f64);
+                                let rate = (total as f64) / elapsed;
+                                if rate > 0.0 {
+                                    Some((remaining / rate).round() as u64)
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            };
                             let _ = tx.send(ToolProgressUpdate {
                                 percent: Some(pct),
                                 label: Some("Downloading file…".to_string()),
+                                eta_secs,
                             });
                         }
                     }
@@ -919,6 +1095,7 @@ pub async fn execute_workspace_tool(
                 .env("YTD_SKILLS_DIR", ctx.app_skills_dir)
                 .env("YTD_WORKSPACE_DIR", workspace_root)
                 .env("YTD_CHAT_DIR", conv_dir)
+                .env("PYTHONUNBUFFERED", "1")
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -959,10 +1136,22 @@ pub async fn execute_workspace_tool(
                 .ok_or_else(|| "Failed to capture PowerShell stderr.".to_string())?;
 
             let ffmpeg_duration = Arc::new(Mutex::new(None));
-            let stdout_fut =
-                read_stream_with_progress(stdout_pipe, progress_tx.clone(), ffmpeg_duration.clone());
-            let stderr_fut =
-                read_stream_with_progress(stderr_pipe, progress_tx, ffmpeg_duration);
+            let started = Instant::now();
+            let last_activity_ms = Arc::new(AtomicU64::new(0));
+            let stdout_fut = read_stream_with_progress(
+                stdout_pipe,
+                progress_tx.clone(),
+                ffmpeg_duration.clone(),
+                last_activity_ms.clone(),
+                started,
+            );
+            let stderr_fut = read_stream_with_progress(
+                stderr_pipe,
+                progress_tx,
+                ffmpeg_duration,
+                last_activity_ms.clone(),
+                started,
+            );
 
             let run_fut = async {
                 let (stdout, stderr, status_res) =
@@ -972,12 +1161,14 @@ pub async fn execute_workspace_tool(
                 Ok::<_, String>((stdout, stderr, status))
             };
 
-            let (stdout, stderr, status) =
-                tokio::time::timeout(Duration::from_secs(timeout_secs), run_fut)
-                    .await
-                    .map_err(|_| {
-                        format!("PowerShell command timed out after {timeout_secs} seconds.")
-                    })??;
+            let (stdout, stderr, status) = run_with_inactivity_timeout(
+                run_fut,
+                last_activity_ms,
+                started,
+                timeout_secs,
+                format!("PowerShell command timed out after {timeout_secs} seconds of inactivity."),
+            )
+            .await?;
 
             let code = status.code().unwrap_or(-1);
 
@@ -1093,6 +1284,7 @@ pub async fn execute_workspace_tool(
                 let _ = tx.send(ToolProgressUpdate {
                     percent: None,
                     label: Some("Generating speech with VoxCPM…".to_string()),
+                    eta_secs: None,
                 });
             }
 
@@ -1129,10 +1321,22 @@ pub async fn execute_workspace_tool(
                 .ok_or_else(|| "Failed to capture VoxCPM stderr.".to_string())?;
 
             let dummy_dur = Arc::new(Mutex::new(None));
-            let stdout_fut =
-                read_stream_with_progress(stdout_pipe, progress_tx.clone(), dummy_dur.clone());
-            let stderr_fut =
-                read_stream_with_progress(stderr_pipe, progress_tx, dummy_dur);
+            let started = Instant::now();
+            let last_activity_ms = Arc::new(AtomicU64::new(0));
+            let stdout_fut = read_stream_with_progress(
+                stdout_pipe,
+                progress_tx.clone(),
+                dummy_dur.clone(),
+                last_activity_ms.clone(),
+                started,
+            );
+            let stderr_fut = read_stream_with_progress(
+                stderr_pipe,
+                progress_tx,
+                dummy_dur,
+                last_activity_ms.clone(),
+                started,
+            );
 
             let run_fut = async {
                 let (stdout, stderr, status_res) =
@@ -1142,12 +1346,14 @@ pub async fn execute_workspace_tool(
                 Ok::<_, String>((stdout, stderr, status))
             };
 
-            let (stdout, stderr, status) =
-                tokio::time::timeout(Duration::from_secs(timeout_secs), run_fut)
-                    .await
-                    .map_err(|_| {
-                        format!("VoxCPM speech generation timed out after {timeout_secs} seconds.")
-                    })??;
+            let (stdout, stderr, status) = run_with_inactivity_timeout(
+                run_fut,
+                last_activity_ms,
+                started,
+                timeout_secs,
+                format!("VoxCPM speech generation timed out after {timeout_secs} seconds of inactivity."),
+            )
+            .await?;
 
             if !status.success() {
                 let code = status.code().unwrap_or(-1);

@@ -46,15 +46,25 @@ Read `dub_scratch/segments_compact.txt` and write `dub_scratch/translations_<lan
 - **Fix obvious auto-caption errors** using surrounding context (e.g., misheard proper nouns or game terms).
 - **Keep TTS-clean punctuation**: Use natural target-language punctuation (`，。？！` / `、。？！` / `, . ? !`) for prosody; omit stage directions, brackets, or speaker arrows (`>>`, `[laughter]`).
 - **Match the original energy & register** (e.g., casual gaming slang, comedic pauses, abrupt cut-offs).
+- **Custom Glossary / Dictionary:** Check if `glossary.json` exists in the current chat folder or workspace root (`workspace:/glossary.json`), or if the user specified glossary rules in chat (e.g. `sister = 姐姐 (never 妹妹)`, `Gilla = 吉拉`, `keep Slat as-is`). Save any user-provided rules to `dub_scratch/glossary.json` in this format so `verify_and_build_srt.py` can enforce them automatically:
+  ```json
+  {
+    "sister": { "prefer": "姐姐", "avoid": ["妹妹"] },
+    "Gilla": "吉拉",
+    "Slat": "Slat"
+  }
+  ```
 
 ### Step 3: Verify Spoken Pacing & Build the Output SRT
 
 Run `verify_and_build_srt.py` to validate completeness, estimate spoken rate per cue,
-flag any cues that are too fast (risk of TTS overflow), and write the output `.srt`:
+flag any cues that are too fast (risk of TTS overflow), verify glossary rules (if `--glossary` is passed), and write the output `.srt`:
 
 ```powershell
-python "$env:YTD_SKILLS_DIR\srt-dubbing-translate\scripts\verify_and_build_srt.py" --segments 'dub_scratch/segments.json' --translations 'dub_scratch/translations_zh.json' --lang 'zh' --out 'output.zh.srt'
+python "$env:YTD_SKILLS_DIR\srt-dubbing-translate\scripts\verify_and_build_srt.py" --segments 'dub_scratch/segments.json' --translations 'dub_scratch/translations_zh.json' --lang 'zh' --out 'output.zh.srt' --glossary 'dub_scratch/glossary.json'
 ```
+
+*(Omit `--glossary` when no custom dictionary is used.)*
 
 ### Target Spoken-Rate Guidelines
 
@@ -67,6 +77,6 @@ python "$env:YTD_SKILLS_DIR\srt-dubbing-translate\scripts\verify_and_build_srt.p
 
 ### Step 4: Tighten Fast Outliers & Final Check
 
-1. For every cue flagged as `FAST` by `verify_and_build_srt.py`, tighten wording while preserving meaning and tone.
-2. Re-run `verify_and_build_srt.py` until **0 cues exceed the fast threshold** (sparse `SLOW` cues are fine when the original video has natural pauses or outro cards).
+1. For every cue flagged as `FAST` or `GLOSSARY` by `verify_and_build_srt.py`, tighten wording or fix the terminology while preserving meaning and tone.
+2. Re-run `verify_and_build_srt.py` until **0 cues exceed the fast threshold** and **0 glossary violations** remain (sparse `SLOW` cues are fine when the original video has natural pauses or outro cards).
 3. Spot-check the beginning and end of the generated `.srt` with `read_file` (`start_line`/`end_line`) to confirm valid UTF-8 encoding, sequential IDs, and non-overlapping timestamps.

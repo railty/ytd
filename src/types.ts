@@ -137,8 +137,11 @@ export interface ToolActivity {
   output?: string;
   isError?: boolean;
   status: "running" | "waiting_approval" | "done" | "error";
+  startedAt?: number;
   progressPercent?: number | null;
   progressLabel?: string | null;
+  progressEtaSecs?: number | null;
+  progressUpdatedAt?: number;
 }
 
 export interface PendingApproval {
@@ -158,6 +161,7 @@ export type StreamChunk =
         name: string;
         percent: number | null;
         label: string | null;
+        etaSecs?: number | null;
       };
     }
   | {

@@ -32,8 +32,70 @@ import {
 import type { ToolActivity } from "../types";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 
+function formatDuration(totalSecs: number): string {
+  const secs = Math.max(0, Math.round(totalSecs));
+  if (secs < 60) return `${secs}s`;
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  if (h > 0) {
+    return `${h}h ${String(m).padStart(2, "0")}m`;
+  }
+  return `${m}m ${String(s).padStart(2, "0")}s`;
+}
+
+function useNowTick(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [active]);
+  return now;
+}
+
+function computeProgressTiming(item: ToolActivity | undefined, nowMs: number) {
+  if (!item) {
+    return { pct: null as number | null, etaSecs: null as number | null, elapsedSecs: null as number | null };
+  }
+  const pct =
+    typeof item.progressPercent === "number" && Number.isFinite(item.progressPercent)
+      ? Math.max(0, Math.min(100, Math.round(item.progressPercent)))
+      : null;
+  const elapsedSecs =
+    typeof item.startedAt === "number"
+      ? Math.max(0, Math.floor((nowMs - item.startedAt) / 1000))
+      : null;
+
+  let etaSecs: number | null = null;
+  if (typeof item.progressEtaSecs === "number" && Number.isFinite(item.progressEtaSecs)) {
+    const sinceUpdate =
+      typeof item.progressUpdatedAt === "number"
+        ? Math.max(0, Math.floor((nowMs - item.progressUpdatedAt) / 1000))
+        : 0;
+    etaSecs = Math.max(0, Math.round(item.progressEtaSecs) - sinceUpdate);
+  } else if (
+    typeof item.progressPercent === "number" &&
+    item.progressPercent >= 2 &&
+    item.progressPercent < 100 &&
+    elapsedSecs !== null &&
+    elapsedSecs >= 3
+  ) {
+    etaSecs = Math.max(
+      1,
+      Math.round((elapsedSecs * (100 - item.progressPercent)) / item.progressPercent),
+    );
+  }
+
+  return { pct, etaSecs, elapsedSecs };
+}
+
 function ToolActivityCard({ item }: { item: ToolActivity }) {
   const [expanded, setExpanded] = useState(false);
+  const isRunning = item.status === "running";
+  const nowMs = useNowTick(isRunning);
+  const { pct, etaSecs, elapsedSecs } = computeProgressTiming(item, nowMs);
 
   return (
     <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white/80 text-xs dark:border-zinc-800 dark:bg-zinc-950/70">
@@ -55,14 +117,18 @@ function ToolActivityCard({ item }: { item: ToolActivity }) {
         <span className="font-mono font-medium text-zinc-800 dark:text-zinc-200">
           {item.name}
         </span>
-        <span className="ml-auto flex items-center gap-1">
-          {item.status === "running" && (
+        <span className="ml-auto flex items-center gap-1.5 tabular-nums">
+          {isRunning && (
             <>
               <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-500" />
               <span className="text-zinc-500 dark:text-zinc-400">
-                {typeof item.progressPercent === "number"
-                  ? `${Math.round(item.progressPercent)}%`
-                  : "Running…"}
+                {pct !== null
+                  ? etaSecs !== null && etaSecs > 0 && pct < 100
+                    ? `${pct}% · ~${formatDuration(etaSecs)} left`
+                    : `${pct}%`
+                  : elapsedSecs !== null && elapsedSecs >= 2
+                    ? `Running… (${formatDuration(elapsedSecs)})`
+                    : "Running…"}
               </span>
             </>
           )}
@@ -82,6 +148,26 @@ function ToolActivityCard({ item }: { item: ToolActivity }) {
           )}
         </span>
       </button>
+
+      {isRunning && (pct !== null || item.progressLabel) && (
+        <div className="border-t border-zinc-200/70 px-3 py-1.5 dark:border-zinc-800/70">
+          {item.progressLabel && (
+            <div className="mb-1 truncate text-[11px] text-zinc-600 dark:text-zinc-300">
+              {item.progressLabel}
+            </div>
+          )}
+          <div className="h-1 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+            {pct !== null ? (
+              <div
+                className="h-full rounded-full bg-indigo-500 transition-[width] duration-200 ease-out"
+                style={{ width: `${pct}%` }}
+              />
+            ) : (
+              <div className="animate-indeterminate-progress h-full rounded-full bg-indigo-500/85" />
+            )}
+          </div>
+        </div>
+      )}
 
       {expanded && (
         <div className="space-y-2 border-t border-zinc-200 bg-zinc-50/80 px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-900/70">
@@ -132,6 +218,8 @@ function inferToolLabel(item?: ToolActivity): string {
       return "Removing file…";
     case "download_file":
       return "Downloading file…";
+    case "generate_speech":
+      return "Generating speech…";
     case "run_powershell": {
       let cmd = item.arguments;
       try {
@@ -143,6 +231,11 @@ function inferToolLabel(item?: ToolActivity): string {
         // Use raw arguments fallback
       }
       const lower = cmd.toLowerCase();
+      if (lower.includes("dub_srt.py")) return "Dubbing audio…";
+      if (lower.includes("diarize_srt.py")) return "Transcribing & diarizing…";
+      if (lower.includes("demucs")) return "Separating vocals & music…";
+      if (lower.includes("clean_srt.py")) return "Preparing subtitles…";
+      if (lower.includes("verify_and_build_srt.py")) return "Building translated subtitles…";
       if (lower.includes("test-path")) return "Checking tools…";
       if (lower.includes("ffprobe")) return "Inspecting media metadata…";
       if (lower.includes("ffmpeg")) return "Processing media…";
@@ -187,30 +280,37 @@ function BasicProgressBar({
         (t) => t.status === "running" || t.status === "waiting_approval",
       ) ?? activities[activities.length - 1];
 
-  const pct =
-    typeof active?.progressPercent === "number" &&
-    Number.isFinite(active.progressPercent)
-      ? Math.max(0, Math.min(100, Math.round(active.progressPercent)))
-      : null;
+  const isRunning = active?.status === "running" && !hasPendingApproval;
+  const nowMs = useNowTick(isRunning);
+  const { pct, etaSecs, elapsedSecs } = computeProgressTiming(active, nowMs);
 
   const label = hasPendingApproval
     ? "Awaiting command approval…"
     : inferToolLabel(active);
 
+  const rightText =
+    pct !== null
+      ? etaSecs !== null && etaSecs > 0 && pct < 100
+        ? `${pct}% · ~${formatDuration(etaSecs)} left`
+        : `${pct}%`
+      : isRunning && elapsedSecs !== null && elapsedSecs >= 2
+        ? formatDuration(elapsedSecs)
+        : null;
+
   return (
     <div className="rounded-xl border border-zinc-200/80 bg-white/80 px-3.5 py-2.5 dark:border-zinc-800 dark:bg-zinc-950/60">
       <div className="mb-2 flex items-center justify-between gap-2 text-xs">
-        <span className="flex items-center gap-2 font-medium text-zinc-700 dark:text-zinc-200">
+        <span className="flex min-w-0 items-center gap-2 font-medium text-zinc-700 dark:text-zinc-200">
           {hasPendingApproval ? (
             <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-500" />
           ) : (
             <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-indigo-500" />
           )}
-          <span>{label}</span>
+          <span className="truncate">{label}</span>
         </span>
-        {pct !== null && (
-          <span className="font-mono text-[11px] font-semibold text-indigo-600 tabular-nums dark:text-indigo-400">
-            {pct}%
+        {rightText !== null && (
+          <span className="shrink-0 font-mono text-[11px] font-semibold text-indigo-600 tabular-nums dark:text-indigo-400">
+            {rightText}
           </span>
         )}
       </div>

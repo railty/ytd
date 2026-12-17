@@ -397,6 +397,7 @@ def main() -> None:
     compute_type = args.compute_type if device == "cuda" else "int8"
 
     t0 = time.time()
+    print("[YTD_PROGRESS] 5.0 | - | [1/4] Transcribing audio with WhisperX…", flush=True)
     print(f"[1/4] Loading WhisperX ({args.model}) on {device} ({compute_type})...", flush=True)
     audio = whisperx.load_audio(str(audio_path))
     model = whisperx.load_model(
@@ -419,6 +420,7 @@ def main() -> None:
         torch.cuda.empty_cache()
 
     t1 = time.time()
+    print("[YTD_PROGRESS] 40.0 | - | [2/4] Aligning word timestamps…", flush=True)
     print(f"[2/4] Running word-level forced alignment ({detected_lang})...", flush=True)
     align_model, align_meta = whisperx.load_align_model(language_code=detected_lang, device=device)
     aligned = whisperx.align(
@@ -438,6 +440,7 @@ def main() -> None:
 
     if not args.no_diarize:
         t2 = time.time()
+        print("[YTD_PROGRESS] 65.0 | - | [3/4] Running speaker diarization…", flush=True)
         print("[3/4] Running PyAnnote 3.1 speaker diarization...", flush=True)
         try:
             from whisperx.diarize import DiarizationPipeline
@@ -479,6 +482,7 @@ def main() -> None:
     out_srt.write_text("\n".join(srt_lines), encoding="utf-8")
 
     # Compute speaker stats and extract clean solo voice reference clip per speaker
+    print("[YTD_PROGRESS] 90.0 | - | [4/4] Extracting speaker voice references…", flush=True)
     print("[4/4] Extracting clean solo voice reference clips per speaker...", flush=True)
     speaker_stats: dict[str, dict] = {}
     for c in cues:
@@ -535,6 +539,7 @@ def main() -> None:
         json.dumps(speakers_payload, ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
+    print("[YTD_PROGRESS] 100.0 | 0 | Diarization complete", flush=True)
     print(f"Done in {time.time() - t0:.1f}s!", flush=True)
     print(f"Wrote diarized SRT ({len(cues)} cues): {out_srt}", flush=True)
     print(f"Wrote speaker map: {speakers_json_path}", flush=True)

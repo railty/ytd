@@ -36,6 +36,8 @@ pub enum StreamChunk {
         name: String,
         percent: Option<f64>,
         label: Option<String>,
+        #[serde(rename = "etaSecs")]
+        eta_secs: Option<u64>,
     },
     ToolResult {
         id: String,
@@ -463,6 +465,7 @@ pub async fn stream_chat_completion(
                                     name: tool_name.clone(),
                                     percent: update.percent,
                                     label: update.label,
+                                    eta_secs: update.eta_secs,
                                 });
                             }
                         }
@@ -473,6 +476,7 @@ pub async fn stream_chat_completion(
                                     name: tool_name.clone(),
                                     percent: update.percent,
                                     label: update.label,
+                                    eta_secs: update.eta_secs,
                                 });
                             }
                             break Some(res);

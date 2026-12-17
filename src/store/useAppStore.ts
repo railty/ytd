@@ -392,10 +392,12 @@ export const useAppStore = create<AppState>((set, get) => ({
                 name: chunk.data.name,
                 arguments: chunk.data.arguments,
                 status: "running",
+                startedAt: Date.now(),
               },
             ],
           }));
         } else if (chunk.event === "toolProgress") {
+          const now = Date.now();
           set((s) => ({
             toolActivities: s.toolActivities.map((t) =>
               t.id === chunk.data.id
@@ -409,6 +411,11 @@ export const useAppStore = create<AppState>((set, get) => ({
                       chunk.data.label !== null
                         ? chunk.data.label
                         : t.progressLabel,
+                    progressEtaSecs:
+                      chunk.data.etaSecs !== undefined
+                        ? chunk.data.etaSecs
+                        : t.progressEtaSecs,
+                    progressUpdatedAt: now,
                   }
                 : t,
             ),
@@ -530,7 +537,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         approved && allowSession ? true : s.sessionPowershellApproved,
       toolActivities: s.toolActivities.map((t) =>
         t.id === pending.id
-          ? { ...t, status: approved ? "running" : "error" }
+          ? {
+              ...t,
+              status: approved ? "running" : "error",
+              startedAt: approved ? Date.now() : t.startedAt,
+            }
           : t,
       ),
     }));

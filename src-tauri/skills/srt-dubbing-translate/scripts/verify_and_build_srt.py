@@ -59,6 +59,49 @@ def est_spoken_units(text: str, lang: str) -> float:
     return sum(est_latin_syllables(t) for t in re.findall(r"[A-Za-zÀ-ÿ0-9]+", text))
 
 
+def load_glossary(path: Path) -> list[dict]:
+    """Load glossary rules from JSON.
+
+    Supported entry formats:
+      "Gilla": "吉拉"
+      "sister": {"prefer": "姐姐", "avoid": ["妹妹"]}
+      "Slat": {"prefer": ["Slat"], "avoid": ["斯拉特"]}
+    """
+    raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    rules: list[dict] = []
+    if not isinstance(raw, dict):
+        raise SystemExit("ERROR: Glossary JSON must be an object mapping source terms to rules.")
+    for src_term, val in raw.items():
+        term = str(src_term).strip()
+        if not term:
+            continue
+        prefer: list[str] = []
+        avoid: list[str] = []
+        if isinstance(val, str):
+            if val.strip():
+                prefer = [val.strip()]
+        elif isinstance(val, dict):
+            p = val.get("prefer")
+            if isinstance(p, str) and p.strip():
+                prefer = [p.strip()]
+            elif isinstance(p, list):
+                prefer = [str(x).strip() for x in p if str(x).strip()]
+            a = val.get("avoid")
+            if isinstance(a, str) and a.strip():
+                avoid = [a.strip()]
+            elif isinstance(a, list):
+                avoid = [str(x).strip() for x in a if str(x).strip()]
+        if prefer or avoid:
+            is_ascii = term.isascii()
+            pattern = (
+                re.compile(rf"(?i)(?<![A-Za-z0-9]){re.escape(term)}(?![A-Za-z0-9])")
+                if is_ascii
+                else re.compile(re.escape(term))
+            )
+            rules.append({"src": term, "pattern": pattern, "prefer": prefer, "avoid": avoid})
+    return rules
+
+
 def main():
     ap = argparse.ArgumentParser(description="Verify TTS spoken pacing and build translated SRT.")
     ap.add_argument("--segments", required=True, help="Path to segments.json from clean_srt.py")
@@ -66,6 +109,7 @@ def main():
     ap.add_argument("--lang", required=True, help="Target language code (zh, ja, ko, en, es, fr, de, pt)")
     ap.add_argument("--out", required=True, help="Output .srt file path")
     ap.add_argument("--max-rate", type=float, default=None, help="Optional override for fast-cue threshold")
+    ap.add_argument("--glossary", default=None, help="Optional path to glossary.json to enforce term rules")
     args = ap.parse_args()
 
     lang = args.lang.lower()
@@ -81,9 +125,12 @@ def main():
     if missing:
         raise SystemExit(f"ERROR: Missing or empty translations for segment IDs: {missing[:20]}")
 
+    glossary_rules = load_glossary(Path(args.glossary)) if args.glossary else []
+
     rates = []
     too_fast = []
     too_slow = []
+    glossary_violations = []
     srt_blocks = []
 
     for s in segments:
@@ -99,6 +146,20 @@ def main():
             too_fast.append((sid, dur, round(units, 1), round(rate, 2), spoken_txt))
         elif rate < slow_thresh and dur >= 1.5:
             too_slow.append((sid, dur, round(units, 1), round(rate, 2), spoken_txt))
+
+        src_txt = s.get("src", "")
+        for rule in glossary_rules:
+            if rule["pattern"].search(src_txt):
+                for bad in rule["avoid"]:
+                    if bad.lower() in spoken_txt.lower():
+                        glossary_violations.append(
+                            (sid, f"'{rule['src']}' used forbidden '{bad}' (prefer {'/'.join(rule['prefer']) or 'other'})", spoken_txt)
+                        )
+                if rule["prefer"] and not any(p.lower() in spoken_txt.lower() for p in rule["prefer"]):
+                    glossary_violations.append(
+                        (sid, f"'{rule['src']}' missing preferred {'/'.join(rule['prefer'])}", spoken_txt)
+                    )
+
         speaker = s.get("speaker")
         out_txt = f"[{speaker}] {spoken_txt}" if speaker else spoken_txt
         srt_blocks.append(f"{sid}\n{s['start']} --> {s['end']}\n{out_txt}\n")
@@ -116,6 +177,10 @@ def main():
     print(f"Too slow (<{slow_thresh} {unit_label}, >=1.5s): {len(too_slow)}")
     for x in sorted(too_slow, key=lambda r: r[3]):
         print(f"  SLOW #{x[0]} ({x[1]}s, {x[2]}u, {x[3]} {unit_label}): {x[4]}")
+    if glossary_rules:
+        print(f"Glossary violations: {len(glossary_violations)}")
+        for gv in glossary_violations:
+            print(f"  GLOSSARY #{gv[0]} ({gv[1]}): {gv[2]}")
 
 
 if __name__ == "__main__":

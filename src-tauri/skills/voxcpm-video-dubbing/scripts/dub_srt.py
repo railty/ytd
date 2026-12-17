@@ -264,6 +264,7 @@ def main() -> None:
         raise SystemExit("No SRT entries matched.")
 
     t0 = time.time()
+    print("[YTD_PROGRESS] - | - | Loading VoxCPM model…", flush=True)
     from voxcpm import VoxCPM
     from voxcpm.model.voxcpm import LoRAConfig
 
@@ -289,6 +290,10 @@ def main() -> None:
     sr = model.tts_model.sample_rate
 
     rendered: list[tuple[SrtItem, np.ndarray, float, float]] = []
+    total_items = len(items)
+    gen_count = 0
+    gen_elapsed = 0.0
+    print(f"[YTD_PROGRESS] 0.0 | - | Dubbing 0/{total_items} lines…", flush=True)
     for i, item in enumerate(items):
         line_wav_path = (
             os.path.join(lines_dir, f"{item.index:04d}.wav") if lines_dir else None
@@ -302,11 +307,25 @@ def main() -> None:
             wav, file_sr = sf.read(line_wav_path, dtype="float32")
             if file_sr == sr:
                 rendered.append((item, wav, len(wav) / sr, 1.0))
+                done_count = i + 1
+                pct = (done_count / total_items) * 100.0
+                remaining = total_items - done_count
+                eta_token = (
+                    str(max(0, int(round((gen_elapsed / gen_count) * remaining))))
+                    if gen_count > 0
+                    else "-"
+                )
+                print(
+                    f"[YTD_PROGRESS] {pct:.1f} | {eta_token} | Dubbing line {done_count}/{total_items}",
+                    flush=True,
+                )
                 print(
                     f"[{item.index:04d}] RESUMED ({len(wav)/sr:4.2f}s) | {item.text}",
                     flush=True,
                 )
                 continue
+
+        line_t0 = time.time()
 
         if args.seed is not None:
             random.seed(args.seed)
@@ -367,12 +386,24 @@ def main() -> None:
             sf.write(os.path.join(lines_dir, f"{item.index:04d}.wav"), wav, sr)
 
         rendered.append((item, wav, raw_dur, tempo))
+        gen_elapsed += time.time() - line_t0
+        gen_count += 1
+        done_count = i + 1
+        pct = (done_count / total_items) * 100.0
+        remaining = total_items - done_count
+        eta_secs = max(0, int(round((gen_elapsed / gen_count) * remaining)))
+        print(
+            f"[YTD_PROGRESS] {pct:.1f} | {eta_secs} | Dubbing line {done_count}/{total_items}",
+            flush=True,
+        )
         spk_label = f" [{item.speaker}]" if item.speaker else ""
         print(
             f"[{item.index:04d}]{spk_label} {item.start:6.2f}s->{item.end:6.2f}s (avail {avail:4.2f}s) | "
             f"raw {raw_dur:4.2f}s | tempo {tempo:.2f}x | final {final_dur:4.2f}s | {item.text}",
             flush=True,
         )
+
+    print("[YTD_PROGRESS] 99.0 | 1 | Assembling dubbed audio…", flush=True)
 
     total_sec = max(
         items[-1].end + 0.5,
