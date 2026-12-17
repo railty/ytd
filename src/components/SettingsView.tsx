@@ -1,12 +1,14 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
+  AlertTriangle,
   ArrowLeft,
   Bot,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Cpu,
   Download,
   Eye,
   EyeOff,
@@ -15,6 +17,7 @@ import {
   Loader2,
   Moon,
   Package,
+  Puzzle,
   RefreshCw,
   Save,
   Search,
@@ -22,6 +25,8 @@ import {
   SlidersHorizontal,
   Sparkles,
   Sun,
+  Trash2,
+  Volume2,
   Wrench,
   XCircle,
   Zap,
@@ -33,7 +38,9 @@ import type {
   AppMode,
   AppSettings,
   DependenciesStatus,
+  GpuInfo,
   PowerShellApprovalMode,
+  VoxCpmStatus,
 } from "../types";
 
 const ENDPOINT_PRESETS = [
@@ -69,7 +76,7 @@ const ENDPOINT_PRESETS = [
   },
 ];
 
-type SectionKey = "llm" | "chat" | "workspace" | "dependencies" | "updates";
+type SectionKey = "llm" | "chat" | "workspace" | "dependencies" | "addins" | "updates";
 
 function SettingsSection({
   title,
@@ -159,6 +166,7 @@ export function SettingsView() {
       chat: true,
       workspace: false,
       dependencies: false,
+      addins: false,
       updates: false,
     },
   );
@@ -175,6 +183,24 @@ export function SettingsView() {
   const [depsProgressText, setDepsProgressText] = useState<string | null>(null);
   const [depsProgressPct, setDepsProgressPct] = useState<number | null>(null);
   const [depsNotice, setDepsNotice] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const [gpuInfo, setGpuInfo] = useState<GpuInfo | null>(null);
+  const [checkingGpu, setCheckingGpu] = useState(false);
+  const [voxcpmStatus, setVoxcpmStatus] = useState<VoxCpmStatus | null>(null);
+  const [selectedVoxcpmModel, setSelectedVoxcpmModel] =
+    useState<string>("openbmb/VoxCPM2");
+  const [voxcpmInstalling, setVoxcpmInstalling] = useState(false);
+  const [voxcpmUninstalling, setVoxcpmUninstalling] = useState(false);
+  const [voxcpmProgressText, setVoxcpmProgressText] = useState<string | null>(
+    null,
+  );
+  const [voxcpmProgressPct, setVoxcpmProgressPct] = useState<number | null>(
+    null,
+  );
+  const [voxcpmLogLine, setVoxcpmLogLine] = useState<string | null>(null);
+  const [voxcpmNotice, setVoxcpmNotice] = useState<{
     ok: boolean;
     message: string;
   } | null>(null);
@@ -200,6 +226,7 @@ export function SettingsView() {
       chat: next,
       workspace: next,
       dependencies: next,
+      addins: next,
       updates: next,
     });
   };
@@ -233,12 +260,85 @@ export function SettingsView() {
     };
   }, []);
 
+  const refreshGpuAndAddins = async () => {
+    setCheckingGpu(true);
+    try {
+      const [gpu, vox] = await Promise.all([
+        api.checkGpuCapability(),
+        api.getVoxCpmStatus(),
+      ]);
+      setGpuInfo(gpu);
+      setVoxcpmStatus(vox);
+      setSelectedVoxcpmModel(vox.modelId || gpu.recommendedModel);
+    } catch {
+      // ignore initial probe error
+    } finally {
+      setCheckingGpu(false);
+    }
+  };
+
   useEffect(() => {
     void api
       .getDependenciesStatus()
       .then(setDepsStatus)
       .catch(() => {});
+    void refreshGpuAndAddins();
   }, []);
+
+  const handleInstallVoxCpm = async () => {
+    setVoxcpmInstalling(true);
+    setVoxcpmNotice(null);
+    setVoxcpmProgressText("Preparing VoxCPM installation…");
+    setVoxcpmProgressPct(5);
+    setVoxcpmLogLine(null);
+    try {
+      const status = await api.installVoxCpm(selectedVoxcpmModel, (evt) => {
+        if (evt.event === "stage") {
+          setVoxcpmProgressText(evt.data.message);
+          if (evt.data.percent !== null) {
+            setVoxcpmProgressPct(evt.data.percent);
+          }
+        } else if (evt.event === "log") {
+          setVoxcpmLogLine(evt.data.line);
+        }
+      });
+      setVoxcpmStatus(status);
+      setVoxcpmNotice({
+        ok: true,
+        message: `VoxCPM (${status.modelId || selectedVoxcpmModel}) is installed and ready!`,
+      });
+    } catch (err) {
+      setVoxcpmNotice({
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setVoxcpmInstalling(false);
+      setVoxcpmProgressText(null);
+      setVoxcpmProgressPct(null);
+      setVoxcpmLogLine(null);
+    }
+  };
+
+  const handleUninstallVoxCpm = async () => {
+    setVoxcpmUninstalling(true);
+    setVoxcpmNotice(null);
+    try {
+      const status = await api.uninstallVoxCpm();
+      setVoxcpmStatus(status);
+      setVoxcpmNotice({
+        ok: true,
+        message: "VoxCPM add-in and cached models were removed.",
+      });
+    } catch (err) {
+      setVoxcpmNotice({
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setVoxcpmUninstalling(false);
+    }
+  };
 
   const handleSyncDependencies = async () => {
     setDepsSyncing(true);
@@ -417,6 +517,14 @@ export function SettingsView() {
       ? `All ${depsStatus.total} ready`
       : `${depsStatus.installed}/${depsStatus.total} installed`
     : undefined;
+
+  const addinsBadge = voxcpmStatus?.installed
+    ? "VoxCPM ready"
+    : gpuInfo
+      ? gpuInfo.meetsMinimum
+        ? "GPU ready"
+        : "GPU unsupported"
+      : undefined;
 
   const updatesBadge =
     updateStatus === "available" && availableVersion
@@ -1113,7 +1221,246 @@ export function SettingsView() {
             )}
           </SettingsSection>
 
-          {/* 5. App Updates */}
+          {/* 5. Add-ins */}
+          <SettingsSection
+            title="Add-ins"
+            subtitle="Optional local AI add-ins (VoxCPM text-to-speech)"
+            badge={addinsBadge}
+            icon={<Puzzle className="h-4 w-4" />}
+            open={openSections.addins}
+            onToggle={() => toggleSection("addins")}
+          >
+            <div className="space-y-4">
+              {/* Local GPU Capability Card */}
+              <div className="rounded-xl border border-zinc-200 bg-white/70 p-4 dark:border-zinc-800 dark:bg-zinc-950/50">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Cpu className="h-4 w-4 text-indigo-500" />
+                    <span className="text-sm font-medium text-zinc-800 dark:text-zinc-100">
+                      Local GPU Check
+                    </span>
+                    {gpuInfo && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                          gpuInfo.meetsMinimum
+                            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                            : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                        }`}
+                      >
+                        {gpuInfo.meetsMinimum ? "Compatible" : "Incompatible"}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={checkingGpu}
+                    onClick={() => void refreshGpuAndAddins()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${checkingGpu ? "animate-spin" : ""}`}
+                    />
+                    {checkingGpu ? "Checking…" : "Re-check GPU"}
+                  </button>
+                </div>
+
+                {gpuInfo ? (
+                  <div className="mt-2.5 space-y-1.5 text-xs text-zinc-600 dark:text-zinc-300">
+                    <div className="flex flex-wrap gap-x-4 gap-y-1">
+                      <span>
+                        <strong className="text-zinc-700 dark:text-zinc-200">
+                          GPU:
+                        </strong>{" "}
+                        {gpuInfo.name || "Not detected"}
+                      </span>
+                      {gpuInfo.vramMb !== null && (
+                        <span>
+                          <strong className="text-zinc-700 dark:text-zinc-200">
+                            VRAM:
+                          </strong>{" "}
+                          {(gpuInfo.vramMb / 1024).toFixed(1)} GB
+                        </span>
+                      )}
+                      {gpuInfo.cudaVersion && (
+                        <span>
+                          <strong className="text-zinc-700 dark:text-zinc-200">
+                            Driver CUDA:
+                          </strong>{" "}
+                          {gpuInfo.cudaVersion}
+                        </span>
+                      )}
+                      {gpuInfo.driverVersion && (
+                        <span>
+                          <strong className="text-zinc-700 dark:text-zinc-200">
+                            Driver:
+                          </strong>{" "}
+                          {gpuInfo.driverVersion}
+                        </span>
+                      )}
+                    </div>
+                    <p
+                      className={
+                        gpuInfo.meetsMinimum
+                          ? "text-emerald-700 dark:text-emerald-400"
+                          : "text-amber-700 dark:text-amber-400"
+                      }
+                    >
+                      {gpuInfo.reason}
+                    </p>
+                  </div>
+                ) : (
+                  <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
+                    Detecting local NVIDIA GPU and VRAM…
+                  </p>
+                )}
+              </div>
+
+              {/* VoxCPM Local TTS Card */}
+              <div className="rounded-xl border border-zinc-200 bg-white/70 p-4 dark:border-zinc-800 dark:bg-zinc-950/50">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Volume2 className="h-4 w-4 text-indigo-500" />
+                      <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                        VoxCPM Local Text-to-Speech
+                      </h3>
+                      {voxcpmStatus?.installed && (
+                        <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                          Installed ({voxcpmStatus.modelId})
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                      Generate natural speech, voice designs, and voice clones
+                      locally in your workspace. Installs an isolated Python
+                      environment with PyTorch CUDA (~2.5 GB) and model weights
+                      (~3–6 GB) inside AppData.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Model Selector */}
+                <div className="mt-3">
+                  <label
+                    htmlFor="voxcpm-model"
+                    className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
+                  >
+                    Model Variant
+                  </label>
+                  <select
+                    id="voxcpm-model"
+                    disabled={voxcpmInstalling || voxcpmUninstalling}
+                    value={selectedVoxcpmModel}
+                    onChange={(e) => setSelectedVoxcpmModel(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  >
+                    <option value="openbmb/VoxCPM2">
+                      openbmb/VoxCPM2 (2B flagship, ~6 GB — recommended for 12
+                      GB+ VRAM)
+                    </option>
+                    <option value="openbmb/VoxCPM-0.5B">
+                      openbmb/VoxCPM-0.5B (lightweight, ~3 GB — 8 GB+ VRAM)
+                    </option>
+                  </select>
+                </div>
+
+                {/* Actions */}
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={
+                      !gpuInfo?.meetsMinimum ||
+                      voxcpmInstalling ||
+                      voxcpmUninstalling
+                    }
+                    onClick={() => void handleInstallVoxCpm()}
+                    className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-medium text-white shadow-xs transition-colors hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {voxcpmInstalling ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" />
+                    )}
+                    {voxcpmInstalling
+                      ? "Installing VoxCPM…"
+                      : voxcpmStatus?.installed
+                        ? "Update / Switch Model"
+                        : "Install VoxCPM"}
+                  </button>
+
+                  {voxcpmStatus?.installed && (
+                    <button
+                      type="button"
+                      disabled={voxcpmInstalling || voxcpmUninstalling}
+                      onClick={() => void handleUninstallVoxCpm()}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-medium text-red-700 transition-colors hover:bg-red-100 disabled:opacity-50 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300 dark:hover:bg-red-500/20"
+                    >
+                      {voxcpmUninstalling ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" />
+                      )}
+                      {voxcpmUninstalling ? "Removing…" : "Remove Add-in"}
+                    </button>
+                  )}
+
+                  {gpuInfo && !gpuInfo.meetsMinimum && (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-amber-600 dark:text-amber-400">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      Requires NVIDIA GPU with 8 GB+ VRAM &amp; CUDA 12.x driver
+                    </span>
+                  )}
+                </div>
+
+                {/* Live Install Progress */}
+                {voxcpmInstalling && voxcpmProgressText && (
+                  <div className="mt-3 space-y-1.5">
+                    <div className="flex justify-between text-xs text-zinc-600 dark:text-zinc-300">
+                      <span>{voxcpmProgressText}</span>
+                      {voxcpmProgressPct !== null && (
+                        <span className="font-mono">{voxcpmProgressPct}%</span>
+                      )}
+                    </div>
+                    {voxcpmProgressPct !== null && (
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+                        <div
+                          className="h-full bg-indigo-600 transition-all"
+                          style={{ width: `${voxcpmProgressPct}%` }}
+                        />
+                      </div>
+                    )}
+                    {voxcpmLogLine && (
+                      <p className="truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {voxcpmLogLine}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* Result Notice */}
+                {voxcpmNotice && !voxcpmInstalling && !voxcpmUninstalling && (
+                  <div
+                    className={`mt-3 flex items-start gap-2 rounded-xl border px-3 py-2 text-xs ${
+                      voxcpmNotice.ok
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+                        : "border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
+                    }`}
+                  >
+                    {voxcpmNotice.ok ? (
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                    ) : (
+                      <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    )}
+                    <span className="whitespace-pre-wrap break-words">
+                      {voxcpmNotice.message}
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+          </SettingsSection>
+
+          {/* 6. App Updates */}
           <SettingsSection
             title="App Updates"
             subtitle="Check for new YTD AI releases"

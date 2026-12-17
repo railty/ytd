@@ -1,3 +1,4 @@
+mod addins;
 mod db;
 mod deps;
 mod llm;
@@ -6,6 +7,7 @@ mod skills;
 mod tools;
 mod workspace;
 
+use addins::{AddinInstallEvent, GpuInfo, VoxCpmStatus};
 use db::{ChatMessage, Conversation, Database};
 use deps::{DepSyncEvent, DepSyncSummary, DependenciesStatus};
 use llm::{GenerationState, StreamChunk};
@@ -112,6 +114,33 @@ async fn sync_dependencies(
         let _ = on_event.send(evt);
     })
     .await
+}
+
+#[tauri::command]
+async fn check_gpu_capability() -> Result<GpuInfo, String> {
+    Ok(addins::check_gpu_capability().await)
+}
+
+#[tauri::command]
+fn get_voxcpm_status(app: AppHandle) -> Result<VoxCpmStatus, String> {
+    addins::get_voxcpm_status(&app)
+}
+
+#[tauri::command]
+async fn install_voxcpm(
+    app: AppHandle,
+    model_id: Option<String>,
+    on_event: Channel<AddinInstallEvent>,
+) -> Result<VoxCpmStatus, String> {
+    addins::install_voxcpm(&app, model_id, |evt| {
+        let _ = on_event.send(evt);
+    })
+    .await
+}
+
+#[tauri::command]
+async fn uninstall_voxcpm(app: AppHandle) -> Result<VoxCpmStatus, String> {
+    addins::uninstall_voxcpm(&app).await
 }
 
 #[tauri::command]
@@ -224,6 +253,9 @@ async fn send_message(
     let workspace_root = workspace::ensure_workspace_dir(&app, &current_settings.workspace_path)?;
     let app_skills_dir = skills::app_skills_dir(&app)?;
     let bin_dir = deps::bin_dir(&app)?;
+    let voxcpm_scripts_dir = addins::voxcpm_scripts_dir(&app).ok().filter(|p| p.is_dir());
+    let voxcpm_models_dir = addins::voxcpm_models_dir(&app).ok().filter(|p| p.is_dir());
+    let voxcpm_model_id = addins::load_voxcpm_state(&app).map(|s| s.model_id);
     let prior_history = db.get_messages(&conversation_id)?;
 
     if prior_history.is_empty() {
@@ -242,6 +274,9 @@ async fn send_message(
         &workspace_root,
         &app_skills_dir,
         &bin_dir,
+        voxcpm_scripts_dir.as_deref(),
+        voxcpm_models_dir.as_deref(),
+        voxcpm_model_id.as_deref(),
         &approval_state,
         cancel_rx,
         |chunk| {
@@ -318,6 +353,10 @@ pub fn run() {
             list_models,
             get_dependencies_status,
             sync_dependencies,
+            check_gpu_capability,
+            get_voxcpm_status,
+            install_voxcpm,
+            uninstall_voxcpm,
             list_conversations,
             create_conversation,
             delete_conversation,

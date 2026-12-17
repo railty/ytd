@@ -1,12 +1,15 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
+  AddinInstallEvent,
   AppSettings,
   ChatMessage,
   Conversation,
   DependenciesStatus,
   DepSyncEvent,
   DepSyncSummary,
+  GpuInfo,
   StreamChunk,
+  VoxCpmStatus,
   WorkspaceListing,
 } from "./types";
 
@@ -61,6 +64,30 @@ export const api = {
     const channel = new Channel<DepSyncEvent>();
     channel.onmessage = onEvent;
     return invoke<DepSyncSummary>("sync_dependencies", { onEvent: channel });
+  },
+
+  checkGpuCapability(): Promise<GpuInfo> {
+    return invoke<GpuInfo>("check_gpu_capability");
+  },
+
+  getVoxCpmStatus(): Promise<VoxCpmStatus> {
+    return invoke<VoxCpmStatus>("get_voxcpm_status");
+  },
+
+  installVoxCpm(
+    modelId: string | null,
+    onEvent: (evt: AddinInstallEvent) => void,
+  ): Promise<VoxCpmStatus> {
+    const channel = new Channel<AddinInstallEvent>();
+    channel.onmessage = onEvent;
+    return invoke<VoxCpmStatus>("install_voxcpm", {
+      modelId,
+      onEvent: channel,
+    });
+  },
+
+  uninstallVoxCpm(): Promise<VoxCpmStatus> {
+    return invoke<VoxCpmStatus>("uninstall_voxcpm");
   },
 
   listConversations(): Promise<Conversation[]> {

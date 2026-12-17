@@ -39,6 +39,38 @@ export interface DepSyncSummary {
   status: DependenciesStatus;
 }
 
+export interface GpuInfo {
+  hasNvidiaGpu: boolean;
+  name: string | null;
+  vramMb: number | null;
+  driverVersion: string | null;
+  cudaVersion: string | null;
+  meetsMinimum: boolean;
+  recommendedModel: string;
+  reason: string;
+}
+
+export interface VoxCpmStatus {
+  installed: boolean;
+  uvInstalled: boolean;
+  venvInstalled: boolean;
+  modelId: string | null;
+  cudaIndex: string | null;
+  installedAt: string | null;
+  venvDir: string;
+  modelsDir: string;
+}
+
+export type AddinInstallEvent =
+  | {
+      event: "stage";
+      data: { stage: string; message: string; percent: number | null };
+    }
+  | {
+      event: "log";
+      data: { line: string };
+    };
+
 export interface AppSettings {
   llmUrl: string;
   apiKey: string;

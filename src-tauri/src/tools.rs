@@ -26,6 +26,9 @@ pub struct ToolContext<'a> {
     pub workspace_root: &'a Path,
     pub app_skills_dir: &'a Path,
     pub bin_dir: &'a Path,
+    pub voxcpm_scripts_dir: Option<&'a Path>,
+    pub voxcpm_models_dir: Option<&'a Path>,
+    pub voxcpm_model_id: Option<&'a str>,
     pub powershell_timeout_secs: u64,
 }
 
@@ -302,6 +305,36 @@ pub fn workspace_tool_definitions() -> Vec<Arc<ToolDefinition>> {
             }),
         ),
         tool_def(
+            "generate_speech",
+            "Generate a spoken audio (.wav) file inside the workspace from text using the local VoxCPM add-in (must be installed in Settings -> Add-ins). Supports voice design (optional 'control' description) and voice cloning ('reference_audio' + optional 'reference_text').",
+            json!({
+                "type": "object",
+                "properties": {
+                    "text": {
+                        "type": "string",
+                        "description": "The text to synthesize into speech."
+                    },
+                    "output_path": {
+                        "type": "string",
+                        "description": "Relative output .wav path inside the workspace (e.g. 'narration.wav')."
+                    },
+                    "control": {
+                        "type": "string",
+                        "description": "Optional voice style/design description (e.g. 'warm calm female narrator')."
+                    },
+                    "reference_audio": {
+                        "type": "string",
+                        "description": "Optional relative path to a reference audio file inside the workspace for voice cloning."
+                    },
+                    "reference_text": {
+                        "type": "string",
+                        "description": "Optional transcript of reference_audio to improve voice cloning accuracy."
+                    }
+                },
+                "required": ["text", "output_path"]
+            }),
+        ),
+        tool_def(
             "load_skill",
             "Load the full Markdown instructions (SKILL.md) for an available skill by name. Call this before using a skill listed in Available Skills.",
             json!({
@@ -324,8 +357,13 @@ fn get_str<'a>(args: &'a Map<String, Value>, key: &str) -> Result<&'a str, Strin
         .ok_or_else(|| format!("Missing required string argument '{key}'"))
 }
 
-fn build_augmented_path(bin_dir: &Path) -> std::ffi::OsString {
+fn build_augmented_path(bin_dir: &Path, extra_dir: Option<&Path>) -> std::ffi::OsString {
     let mut paths = vec![bin_dir.to_path_buf()];
+    if let Some(extra) = extra_dir {
+        if extra.is_dir() {
+            paths.push(extra.to_path_buf());
+        }
+    }
     if let Some(existing) = std::env::var_os("PATH") {
         paths.extend(std::env::split_paths(&existing));
     }
@@ -843,16 +881,23 @@ pub async fn execute_workspace_tool(
         "run_powershell" => {
             let command = get_str(args, "command")?;
             let timeout_secs = ctx.powershell_timeout_secs.clamp(5, 3600);
-            let augmented_path = build_augmented_path(ctx.bin_dir);
+            let augmented_path = build_augmented_path(ctx.bin_dir, ctx.voxcpm_scripts_dir);
             let mut cmd = Command::new("powershell");
             cmd.args(["-NoProfile", "-NonInteractive", "-Command", command])
                 .current_dir(workspace_root)
                 .env("PATH", augmented_path)
                 .env("YTD_BIN_DIR", ctx.bin_dir)
+                .env("YTD_SKILLS_DIR", ctx.app_skills_dir)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .kill_on_drop(true);
+            if let Some(models_dir) = ctx.voxcpm_models_dir {
+                cmd.env("HF_HOME", models_dir);
+            }
+            if let Some(model_id) = ctx.voxcpm_model_id {
+                cmd.env("YTD_VOXCPM_MODEL", model_id);
+            }
             #[cfg(target_os = "windows")]
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
             let mut child = cmd
@@ -907,6 +952,181 @@ pub async fn execute_workspace_tool(
             }
 
             Ok(result)
+        }
+
+        "generate_speech" => {
+            let text = get_str(args, "text")?.trim();
+            if text.is_empty() {
+                return Err("Argument 'text' cannot be empty.".to_string());
+            }
+            let output_rel = get_str(args, "output_path")?.trim();
+            let control = args
+                .get("control")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let ref_audio_rel = args
+                .get("reference_audio")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let ref_text = args
+                .get("reference_text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            let Some(scripts_dir) = ctx.voxcpm_scripts_dir else {
+                return Err(
+                    "VoxCPM add-in is not installed. Please ask the user to open Settings -> Add-ins and install VoxCPM first."
+                        .to_string(),
+                );
+            };
+            #[cfg(target_os = "windows")]
+            let voxcpm_exe = scripts_dir.join("voxcpm.exe");
+            #[cfg(not(target_os = "windows"))]
+            let voxcpm_exe = scripts_dir.join("voxcpm");
+
+            if !voxcpm_exe.is_file() {
+                return Err(
+                    "VoxCPM add-in is not installed. Please ask the user to open Settings -> Add-ins and install VoxCPM first."
+                        .to_string(),
+                );
+            }
+
+            let out_target = workspace::resolve_safe_path(workspace_root, output_rel)?;
+            if let Some(parent) = out_target.parent() {
+                tokio::fs::create_dir_all(parent)
+                    .await
+                    .map_err(|e| format!("Failed to create output directory for '{output_rel}': {e}"))?;
+            }
+
+            let mut cli_args: Vec<String> = Vec::new();
+            if let Some(ref_rel) = ref_audio_rel {
+                let ref_target = workspace::resolve_safe_path(workspace_root, ref_rel)?;
+                if !ref_target.is_file() {
+                    return Err(format!("Reference audio file does not exist: '{ref_rel}'"));
+                }
+                cli_args.push("clone".to_string());
+                cli_args.push("--text".to_string());
+                cli_args.push(text.to_string());
+                cli_args.push("--prompt-audio".to_string());
+                cli_args.push(ref_target.to_string_lossy().to_string());
+                if let Some(rt) = ref_text {
+                    cli_args.push("--prompt-text".to_string());
+                    cli_args.push(rt.to_string());
+                }
+                if let Some(ctrl) = control {
+                    cli_args.push("--control".to_string());
+                    cli_args.push(ctrl.to_string());
+                }
+            } else {
+                cli_args.push("design".to_string());
+                cli_args.push("--text".to_string());
+                cli_args.push(text.to_string());
+                if let Some(ctrl) = control {
+                    cli_args.push("--control".to_string());
+                    cli_args.push(ctrl.to_string());
+                }
+            }
+
+            if let Some(model_id) = ctx.voxcpm_model_id {
+                if !model_id.trim().is_empty() {
+                    cli_args.push("--hf-model-id".to_string());
+                    cli_args.push(model_id.to_string());
+                }
+            }
+            cli_args.push("--output".to_string());
+            cli_args.push(out_target.to_string_lossy().to_string());
+            cli_args.push("--device".to_string());
+            cli_args.push("cuda".to_string());
+            cli_args.push("--no-optimize".to_string());
+
+            if let Some(ref tx) = progress_tx {
+                let _ = tx.send(ToolProgressUpdate {
+                    percent: None,
+                    label: Some("Generating speech with VoxCPM…".to_string()),
+                });
+            }
+
+            let augmented_path = build_augmented_path(ctx.bin_dir, ctx.voxcpm_scripts_dir);
+            let timeout_secs = ctx.powershell_timeout_secs.max(600).clamp(60, 3600);
+
+            let mut cmd = Command::new(&voxcpm_exe);
+            cmd.args(&cli_args)
+                .current_dir(workspace_root)
+                .env("PATH", augmented_path)
+                .env("PYTHONUNBUFFERED", "1")
+                .env("HF_HUB_DISABLE_TELEMETRY", "1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            if let Some(models_dir) = ctx.voxcpm_models_dir {
+                cmd.env("HF_HOME", models_dir);
+            }
+            #[cfg(target_os = "windows")]
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+
+            let mut child = cmd
+                .spawn()
+                .map_err(|e| format!("Failed to start VoxCPM: {e}"))?;
+
+            let stdout_pipe = child
+                .stdout
+                .take()
+                .ok_or_else(|| "Failed to capture VoxCPM stdout.".to_string())?;
+            let stderr_pipe = child
+                .stderr
+                .take()
+                .ok_or_else(|| "Failed to capture VoxCPM stderr.".to_string())?;
+
+            let dummy_dur = Arc::new(Mutex::new(None));
+            let stdout_fut =
+                read_stream_with_progress(stdout_pipe, progress_tx.clone(), dummy_dur.clone());
+            let stderr_fut =
+                read_stream_with_progress(stderr_pipe, progress_tx, dummy_dur);
+
+            let run_fut = async {
+                let (stdout, stderr, status_res) =
+                    tokio::join!(stdout_fut, stderr_fut, child.wait());
+                let status =
+                    status_res.map_err(|e| format!("Failed waiting for VoxCPM: {e}"))?;
+                Ok::<_, String>((stdout, stderr, status))
+            };
+
+            let (stdout, stderr, status) =
+                tokio::time::timeout(Duration::from_secs(timeout_secs), run_fut)
+                    .await
+                    .map_err(|_| {
+                        format!("VoxCPM speech generation timed out after {timeout_secs} seconds.")
+                    })??;
+
+            if !status.success() {
+                let code = status.code().unwrap_or(-1);
+                let mut err_msg = format!("VoxCPM exited with code {code}.");
+                if !stderr.trim().is_empty() {
+                    err_msg.push_str("\n\n--- STDERR ---\n");
+                    err_msg.push_str(stderr.trim_end());
+                }
+                if !stdout.trim().is_empty() {
+                    err_msg.push_str("\n\n--- STDOUT ---\n");
+                    err_msg.push_str(stdout.trim_end());
+                }
+                if err_msg.chars().count() > MAX_SHELL_OUTPUT_CHARS {
+                    let truncated: String = err_msg.chars().take(MAX_SHELL_OUTPUT_CHARS).collect();
+                    err_msg = format!("{truncated}\n\n[Output truncated]");
+                }
+                return Err(err_msg);
+            }
+
+            let size_bytes = tokio::fs::metadata(&out_target)
+                .await
+                .map(|m| m.len())
+                .unwrap_or(0);
+            Ok(format!(
+                "Generated speech audio at '{output_rel}' ({size_bytes} bytes)."
+            ))
         }
 
         "load_skill" => {

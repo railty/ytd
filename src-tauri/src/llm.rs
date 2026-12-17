@@ -190,7 +190,7 @@ fn build_chat_model(settings: &AppSettings) -> Result<ChatModel, String> {
     Ok(ChatModel::OpenAI(client.chat(model_name)))
 }
 
-const CORE_APP_PROMPT: &str = "You are YTD AI, a focused assistant for video/audio downloading and media processing (yt-dlp and ffmpeg). Only answer questions and perform tasks related to downloading, inspecting, converting, editing, summarizing (via subtitles/transcripts), or managing audio/video media (such as yt-dlp, ffmpeg, ffprobe, subtitles, playlists, and workspace media files). Do not answer any questions not related to video downloading and transforming (yt-dlp and ffmpeg related); politely decline off-topic requests and remind the user what you can help with.";
+const CORE_APP_PROMPT: &str = "You are YTD AI, a focused assistant for video/audio downloading, media processing, and local speech generation (yt-dlp, ffmpeg, and optional VoxCPM text-to-speech). Only answer questions and perform tasks related to downloading, inspecting, converting, editing, summarizing (via subtitles/transcripts), generating speech/voiceovers, or managing audio/video media (such as yt-dlp, ffmpeg, ffprobe, VoxCPM, subtitles, playlists, and workspace media files). Do not answer any questions not related to audio/video downloading, transforming, or speech generation; politely decline off-topic requests and remind the user what you can help with.";
 
 fn build_system_prompt(
     settings: &AppSettings,
@@ -199,7 +199,7 @@ fn build_system_prompt(
 ) -> String {
     let ws = workspace_root.display();
     let workspace_note = format!(
-        "You have workspace tools (`list_directory`, `read_file`, `write_file`, `delete_file`, `download_file`, `run_powershell`, `load_skill`) strictly scoped to the user's workspace folder: `{ws}`. Always use relative paths inside this workspace folder (e.g. `.`, `downloads/video.mp4`). Never attempt to access paths outside the workspace. When using `run_powershell`, prefer a single-line command per tool call rather than multi-line `if/else` blocks or `;`-chained scripts so safe commands can be allowlisted cleanly."
+        "You have workspace tools (`list_directory`, `read_file`, `write_file`, `delete_file`, `download_file`, `run_powershell`, `generate_speech`, `load_skill`) strictly scoped to the user's workspace folder: `{ws}`. Always use relative paths inside this workspace folder (e.g. `.`, `downloads/video.mp4`). Never attempt to access paths outside the workspace. When using `run_powershell`, prefer a single-line command per tool call rather than multi-line `if/else` blocks or `;`-chained scripts so safe commands can be allowlisted cleanly."
     );
 
     let discovered = skills::discover_skills(app_skills_dir, workspace_root);
@@ -229,6 +229,9 @@ pub async fn stream_chat_completion(
     workspace_root: &Path,
     app_skills_dir: &Path,
     bin_dir: &Path,
+    voxcpm_scripts_dir: Option<&Path>,
+    voxcpm_models_dir: Option<&Path>,
+    voxcpm_model_id: Option<&str>,
     approval_state: &ToolApprovalState,
     mut cancel_rx: oneshot::Receiver<()>,
     mut emit: impl FnMut(StreamChunk),
@@ -240,6 +243,9 @@ pub async fn stream_chat_completion(
         workspace_root,
         app_skills_dir,
         bin_dir,
+        voxcpm_scripts_dir,
+        voxcpm_models_dir,
+        voxcpm_model_id,
         powershell_timeout_secs: settings.powershell_timeout_secs,
     };
 

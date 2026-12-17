@@ -8,6 +8,33 @@ const MAX_SKILL_BYTES: usize = 100_000;
 const BUILTIN_SKILLS: &[(&str, &str)] = &[
     ("ffmpeg", include_str!("../skills/ffmpeg/SKILL.md")),
     ("yt-dlp", include_str!("../skills/yt-dlp/SKILL.md")),
+    ("voxcpm", include_str!("../skills/voxcpm/SKILL.md")),
+    (
+        "srt-dubbing-translate",
+        include_str!("../skills/srt-dubbing-translate/SKILL.md"),
+    ),
+    (
+        "voxcpm-video-dubbing",
+        include_str!("../skills/voxcpm-video-dubbing/SKILL.md"),
+    ),
+];
+
+const BUILTIN_SKILL_ASSETS: &[(&str, &str, &str)] = &[
+    (
+        "srt-dubbing-translate",
+        "scripts/clean_srt.py",
+        include_str!("../skills/srt-dubbing-translate/scripts/clean_srt.py"),
+    ),
+    (
+        "srt-dubbing-translate",
+        "scripts/verify_and_build_srt.py",
+        include_str!("../skills/srt-dubbing-translate/scripts/verify_and_build_srt.py"),
+    ),
+    (
+        "voxcpm-video-dubbing",
+        "scripts/dub_srt.py",
+        include_str!("../skills/voxcpm-video-dubbing/scripts/dub_srt.py"),
+    ),
 ];
 
 #[derive(Debug, Clone)]
@@ -47,6 +74,25 @@ pub fn seed_default_skills(app: &AppHandle) -> Result<(), String> {
                 format!(
                     "Failed to seed default skill '{}': {e}",
                     skill_file.display()
+                )
+            })?;
+        }
+    }
+    for (skill_name, rel_path, content) in BUILTIN_SKILL_ASSETS {
+        let asset_file = skills_root.join(skill_name).join(rel_path);
+        if !asset_file.exists() {
+            if let Some(parent) = asset_file.parent() {
+                fs::create_dir_all(parent).map_err(|e| {
+                    format!(
+                        "Failed to create skill asset directory '{}': {e}",
+                        parent.display()
+                    )
+                })?;
+            }
+            fs::write(&asset_file, content).map_err(|e| {
+                format!(
+                    "Failed to seed skill asset '{}': {e}",
+                    asset_file.display()
                 )
             })?;
         }
