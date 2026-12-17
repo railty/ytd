@@ -154,6 +154,158 @@ pub fn ensure_workspace_dir(app: &AppHandle, configured_path: &str) -> Result<Pa
     Ok(dir)
 }
 
+pub const CHATS_DIR_NAME: &str = "chats";
+
+pub fn conversation_relative_dir(folder_name: &str) -> String {
+    let trimmed = folder_name.trim().trim_matches(|c| c == '/' || c == '\\');
+    format!("{CHATS_DIR_NAME}/{trimmed}")
+}
+
+pub fn conversation_dir_path(workspace_root: &Path, folder_name: &str) -> Result<PathBuf, String> {
+    let trimmed = folder_name.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+    {
+        return Err(format!("Invalid conversation folder name: '{folder_name}'"));
+    }
+    resolve_safe_path(workspace_root, &conversation_relative_dir(trimmed))
+}
+
+pub fn ensure_conversation_dir(conv_dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(conv_dir).map_err(|e| {
+        format!(
+            "Failed to create conversation directory '{}': {e}",
+            conv_dir.display()
+        )
+    })
+}
+
+fn check_symlink_within_root(root: &Path, candidate: &Path) -> Result<(), String> {
+    let canon_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut check = candidate;
+    while !check.exists() {
+        match check.parent() {
+            Some(parent) => check = parent,
+            None => break,
+        }
+    }
+    if check.exists() {
+        if let Ok(canon_check) = fs::canonicalize(check) {
+            if !canon_check.starts_with(&canon_root) {
+                return Err("Resolved path escapes the allowed directory via symlink.".to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Resolves a write/delete path strictly inside the current conversation directory.
+pub fn resolve_write_path(conv_dir: &Path, relative: &str) -> Result<PathBuf, String> {
+    let trimmed = relative.trim();
+    if trimmed.len() >= 10 && trimmed[..10].eq_ignore_ascii_case("workspace:") {
+        return Err(
+            "Cannot write or delete outside the current conversation folder. Save new files inside the current conversation folder using a relative path."
+                .to_string(),
+        );
+    }
+    resolve_safe_path(conv_dir, trimmed).map_err(|_| {
+        "Writes and deletes are restricted to the current conversation folder. Use a relative path inside the current conversation folder without '..'.".to_string()
+    })
+}
+
+/// Resolves a read-only path. Defaults to the current conversation directory, but allows
+/// reading from anywhere inside `workspace_root` via `scope = Some("workspace")`, a
+/// `workspace:/...` prefix, relative `../` traversal staying inside `workspace_root`,
+/// or optional fallback to `workspace_root` when the file is not in `conv_dir`.
+pub fn resolve_read_path(
+    workspace_root: &Path,
+    conv_dir: &Path,
+    path: &str,
+    scope: Option<&str>,
+    fallback_to_workspace: bool,
+) -> Result<PathBuf, String> {
+    let trimmed = path.trim();
+
+    // Explicit `workspace:/...` or `workspace:...` prefix
+    if trimmed.len() >= 10 && trimmed[..10].eq_ignore_ascii_case("workspace:") {
+        let rest = trimmed[10..].trim_start_matches(|c| c == '/' || c == '\\');
+        return resolve_safe_path(workspace_root, rest);
+    }
+
+    // Explicit workspace scope
+    if scope
+        .map(|s| s.trim().eq_ignore_ascii_case("workspace"))
+        .unwrap_or(false)
+    {
+        return resolve_safe_path(workspace_root, trimmed);
+    }
+
+    if trimmed.is_empty() || trimmed == "." || trimmed == "./" || trimmed == ".\\" {
+        return Ok(conv_dir.to_path_buf());
+    }
+
+    let rel = Path::new(trimmed);
+    if rel.is_absolute() {
+        return Err(
+            "Absolute paths are not allowed. Use a path relative to the current conversation folder, or prefix with 'workspace:/' to read from elsewhere in the workspace."
+                .to_string(),
+        );
+    }
+
+    let has_parent_dir = rel
+        .components()
+        .any(|c| matches!(c, Component::ParentDir));
+
+    if has_parent_dir {
+        let mut parts: Vec<std::ffi::OsString> = conv_dir
+            .strip_prefix(workspace_root)
+            .map_err(|_| "Conversation directory is outside the workspace root.".to_string())?
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(p) => Some(p.to_os_string()),
+                _ => None,
+            })
+            .collect();
+
+        for component in rel.components() {
+            match component {
+                Component::Normal(p) => parts.push(p.to_os_string()),
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if parts.pop().is_none() {
+                        return Err("Path escapes the workspace directory.".to_string());
+                    }
+                }
+                Component::RootDir | Component::Prefix(_) => {
+                    return Err("Path escapes the workspace directory.".to_string());
+                }
+            }
+        }
+
+        let mut candidate = workspace_root.to_path_buf();
+        for p in parts {
+            candidate.push(p);
+        }
+        check_symlink_within_root(workspace_root, &candidate)?;
+        return Ok(candidate);
+    }
+
+    let in_conv = resolve_safe_path(conv_dir, trimmed)?;
+    if in_conv.exists() || !fallback_to_workspace {
+        return Ok(in_conv);
+    }
+
+    if let Ok(in_ws) = resolve_safe_path(workspace_root, trimmed) {
+        if in_ws.exists() {
+            return Ok(in_ws);
+        }
+    }
+
+    Ok(in_conv)
+}
+
 /// Resolves a relative path safely within the workspace root, blocking path traversal (`..`,
 /// absolute paths, drive prefixes, and symlink escapes outside the workspace root).
 pub fn resolve_safe_path(workspace_root: &Path, relative: &str) -> Result<PathBuf, String> {
@@ -179,23 +331,7 @@ pub fn resolve_safe_path(workspace_root: &Path, relative: &str) -> Result<PathBu
     }
 
     let candidate = workspace_root.join(&clean);
-    let canon_root = fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
-
-    // Check existing path or nearest existing ancestor against symlink escapes
-    let mut check = candidate.as_path();
-    while !check.exists() {
-        match check.parent() {
-            Some(parent) => check = parent,
-            None => break,
-        }
-    }
-    if check.exists() {
-        if let Ok(canon_check) = fs::canonicalize(check) {
-            if !canon_check.starts_with(&canon_root) {
-                return Err("Resolved path escapes the workspace directory via symlink.".to_string());
-            }
-        }
-    }
+    check_symlink_within_root(workspace_root, &candidate)?;
 
     Ok(candidate)
 }

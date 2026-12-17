@@ -34,7 +34,8 @@ python "$env:YTD_SKILLS_DIR\srt-dubbing-translate\scripts\clean_srt.py" --input 
 ```
 
 - Supported `--lang` codes: `zh`, `ja`, `ko`, `en`, `es`, `fr`, `de`, `pt` (others fall back to syllable estimation).
-- Read `dub_scratch/segments_compact.txt` (`id|dur|target_budget|source_text`) with `read_file`.
+- Read `dub_scratch/segments_compact.txt` (`id|dur|target_budget|source_text`, or `id|speaker|dur|target_budget|source_text` for multi-speaker diarized SRTs) with `read_file`.
+- **Multi-speaker preservation:** If the source SRT contains `[SPEAKER_00]` / `[SPEAKER_01]` tags (e.g., from `whisperx-diarize`), `clean_srt.py` preserves speaker boundaries and records `"speaker"` in `segments.json`. Do **not** include `[SPEAKER_XX]` inside `translations_<lang>.json` — `verify_and_build_srt.py` automatically re-attaches `[SPEAKER_XX]` to each cue in the output `.srt`!
 
 ### Step 2: Translate with Duration & Tone Matching
 

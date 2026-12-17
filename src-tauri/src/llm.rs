@@ -195,11 +195,17 @@ const CORE_APP_PROMPT: &str = "You are YTD AI, a focused assistant for video/aud
 fn build_system_prompt(
     settings: &AppSettings,
     workspace_root: &Path,
+    conversation_dir: &Path,
+    conversation_rel_dir: &str,
     app_skills_dir: &Path,
 ) -> String {
     let ws = workspace_root.display();
+    let chat_dir = conversation_dir.display();
     let workspace_note = format!(
-        "You have workspace tools (`list_directory`, `read_file`, `write_file`, `delete_file`, `download_file`, `run_powershell`, `generate_speech`, `load_skill`) strictly scoped to the user's workspace folder: `{ws}`. Always use relative paths inside this workspace folder (e.g. `.`, `downloads/video.mp4`). Never attempt to access paths outside the workspace. When using `run_powershell`, prefer a single-line command per tool call rather than multi-line `if/else` blocks or `;`-chained scripts so safe commands can be allowlisted cleanly."
+        "You have workspace tools (`list_directory`, `read_file`, `write_file`, `delete_file`, `download_file`, `run_powershell`, `generate_speech`, `load_skill`).\n\
+         - **Current conversation folder (read/write)**: `{chat_dir}` (relative to workspace: `{conversation_rel_dir}`). All new downloads, scripts, subtitles, speech audio, and processed media MUST be written here using relative paths (e.g. `video.mp4`, `narration.wav`). `run_powershell` starts with this folder as its working directory.\n\
+         - **Workspace root (read-only reference)**: `{ws}`. You may read or reference existing files from other conversation folders or the workspace root using `scope: \"workspace\"` or a `workspace:/...` path in `list_directory`, `read_file`, and `generate_speech` (`reference_audio`), or by reading from `$env:YTD_WORKSPACE_DIR` / relative `../` paths in `run_powershell` — but NEVER write, modify, or delete files outside the current conversation folder.\n\
+         - Never attempt to access paths outside the workspace. When using `run_powershell`, prefer a single-line command per tool call rather than multi-line `if/else` blocks or `;`-chained scripts so safe commands can be allowlisted cleanly."
     );
 
     let discovered = skills::discover_skills(app_skills_dir, workspace_root);
@@ -227,25 +233,41 @@ pub async fn stream_chat_completion(
     history: &[ChatMessage],
     user_prompt: &str,
     workspace_root: &Path,
+    conversation_dir: &Path,
+    conversation_rel_dir: &str,
     app_skills_dir: &Path,
     bin_dir: &Path,
     voxcpm_scripts_dir: Option<&Path>,
     voxcpm_models_dir: Option<&Path>,
     voxcpm_model_id: Option<&str>,
+    whisperx_python: Option<&Path>,
+    whisperx_models_dir: Option<&Path>,
+    whisperx_model_id: Option<&str>,
     approval_state: &ToolApprovalState,
     mut cancel_rx: oneshot::Receiver<()>,
     mut emit: impl FnMut(StreamChunk),
 ) -> Result<(String, bool), String> {
     let model = build_chat_model(settings)?;
     let tool_defs = tools::workspace_tool_definitions();
-    let system_prompt = build_system_prompt(settings, workspace_root, app_skills_dir);
+    let system_prompt = build_system_prompt(
+        settings,
+        workspace_root,
+        conversation_dir,
+        conversation_rel_dir,
+        app_skills_dir,
+    );
     let tool_ctx = ToolContext {
         workspace_root,
+        conversation_dir,
         app_skills_dir,
         bin_dir,
         voxcpm_scripts_dir,
         voxcpm_models_dir,
         voxcpm_model_id,
+        whisperx_python,
+        whisperx_models_dir,
+        whisperx_model_id,
+        hf_token: (!settings.hf_token.trim().is_empty()).then_some(settings.hf_token.as_str()),
         powershell_timeout_secs: settings.powershell_timeout_secs,
     };
 
@@ -394,7 +416,7 @@ pub async fn stream_chat_completion(
                         id: call_ui_id.clone(),
                         tool: tool_name.clone(),
                         command: cmd_preview,
-                        workspace: workspace_root.display().to_string(),
+                        workspace: conversation_dir.display().to_string(),
                     });
 
                     tokio::select! {
@@ -558,7 +580,7 @@ pub async fn stream_chat_completion(
 pub async fn test_llm_connection(settings: &AppSettings) -> Result<String, String> {
     let model = build_chat_model(settings)?;
 
-    let request = CompletionRequest::new(Message::user("Reply with only: OK")).max_tokens(16);
+    let request = CompletionRequest::new(Message::user("Reply with only: OK"));
     let response = model
         .call(request)
         .await

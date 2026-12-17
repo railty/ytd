@@ -12,8 +12,34 @@ use uuid::Uuid;
 pub struct Conversation {
     pub id: String,
     pub title: String,
+    pub folder_name: String,
     pub created_at: String,
     pub updated_at: String,
+}
+
+pub fn generate_folder_name(created_at_iso: &str, id: &str) -> String {
+    let date_part: String = created_at_iso
+        .chars()
+        .take(10)
+        .filter(|c| c.is_ascii_digit() || *c == '-')
+        .collect();
+    let date_prefix = if date_part.len() == 10 {
+        date_part
+    } else {
+        Utc::now().format("%Y-%m-%d").to_string()
+    };
+    let short_id: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(8)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let suffix = if short_id.is_empty() {
+        Uuid::new_v4().simple().to_string()[..8].to_string()
+    } else {
+        short_id
+    };
+    format!("{date_prefix}_{suffix}")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,6 +74,7 @@ impl Database {
              CREATE TABLE IF NOT EXISTS conversations (
                  id TEXT PRIMARY KEY,
                  title TEXT NOT NULL,
+                 folder_name TEXT NOT NULL DEFAULT '',
                  created_at TEXT NOT NULL,
                  updated_at TEXT NOT NULL
              );
@@ -64,6 +91,51 @@ impl Database {
         )
         .map_err(|e| format!("Failed to initialize database schema: {e}"))?;
 
+        // Migrate existing databases that predate the folder_name column.
+        let has_folder_name = {
+            let mut stmt = conn
+                .prepare("PRAGMA table_info(conversations)")
+                .map_err(|e| format!("Failed to inspect conversations schema: {e}"))?;
+            let cols = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(|e| format!("Failed to read conversations schema: {e}"))?;
+            let mut found = false;
+            for col in cols.flatten() {
+                if col == "folder_name" {
+                    found = true;
+                    break;
+                }
+            }
+            found
+        };
+
+        if !has_folder_name {
+            conn.execute(
+                "ALTER TABLE conversations ADD COLUMN folder_name TEXT NOT NULL DEFAULT ''",
+                [],
+            )
+            .map_err(|e| format!("Failed to add folder_name column: {e}"))?;
+        }
+
+        // Backfill immutable folder names for any existing conversations missing one.
+        let missing_rows: Vec<(String, String)> = {
+            let mut stmt = conn
+                .prepare("SELECT id, created_at FROM conversations WHERE folder_name = '' OR folder_name IS NULL")
+                .map_err(|e| format!("Failed to query conversations missing folder_name: {e}"))?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                .map_err(|e| format!("Failed to iterate conversations missing folder_name: {e}"))?;
+            rows.flatten().collect()
+        };
+        for (id, created_at) in missing_rows {
+            let folder_name = generate_folder_name(&created_at, &id);
+            conn.execute(
+                "UPDATE conversations SET folder_name = ?1 WHERE id = ?2",
+                params![folder_name, id],
+            )
+            .map_err(|e| format!("Failed to backfill folder_name for conversation '{id}': {e}"))?;
+        }
+
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -73,7 +145,7 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, title, created_at, updated_at
+                "SELECT id, title, folder_name, created_at, updated_at
                  FROM conversations
                  ORDER BY updated_at DESC",
             )
@@ -84,8 +156,9 @@ impl Database {
                 Ok(Conversation {
                     id: row.get(0)?,
                     title: row.get(1)?,
-                    created_at: row.get(2)?,
-                    updated_at: row.get(3)?,
+                    folder_name: row.get(2)?,
+                    created_at: row.get(3)?,
+                    updated_at: row.get(4)?,
                 })
             })
             .map_err(|e| format!("Query execution error: {e}"))?;
@@ -97,21 +170,52 @@ impl Database {
         Ok(list)
     }
 
+    pub fn get_conversation(&self, conversation_id: &str) -> Result<Option<Conversation>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, title, folder_name, created_at, updated_at
+                 FROM conversations
+                 WHERE id = ?1",
+            )
+            .map_err(|e| format!("Query prepare error: {e}"))?;
+
+        let mut rows = stmt
+            .query_map(params![conversation_id], |row| {
+                Ok(Conversation {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    folder_name: row.get(2)?,
+                    created_at: row.get(3)?,
+                    updated_at: row.get(4)?,
+                })
+            })
+            .map_err(|e| format!("Query execution error: {e}"))?;
+
+        match rows.next() {
+            Some(row) => Ok(Some(row.map_err(|e| format!("Row read error: {e}"))?)),
+            None => Ok(None),
+        }
+    }
+
     pub fn create_conversation(&self, title: Option<String>) -> Result<Conversation, String> {
         let conn = self.conn.lock().map_err(|e| format!("DB lock error: {e}"))?;
         let now = Utc::now().to_rfc3339();
+        let id = Uuid::new_v4().to_string();
+        let folder_name = generate_folder_name(&now, &id);
         let conv = Conversation {
-            id: Uuid::new_v4().to_string(),
+            id,
             title: title
                 .filter(|t| !t.trim().is_empty())
                 .unwrap_or_else(|| "New Chat".to_string()),
+            folder_name,
             created_at: now.clone(),
             updated_at: now,
         };
 
         conn.execute(
-            "INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?1, ?2, ?3, ?4)",
-            params![conv.id, conv.title, conv.created_at, conv.updated_at],
+            "INSERT INTO conversations (id, title, folder_name, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![conv.id, conv.title, conv.folder_name, conv.created_at, conv.updated_at],
         )
         .map_err(|e| format!("Failed to create conversation: {e}"))?;
 

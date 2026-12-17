@@ -112,13 +112,13 @@ yt-dlp --newline -P 'downloads' -x --audio-format wav -o '%(title)s.%(ext)s' 'ht
 Download video with embedded English subtitles (including auto-generated fallback):
 
 ```powershell
-yt-dlp --newline -P 'downloads' -f 'bestvideo[height<=1080]+bestaudio/best[height<=1080]' --merge-output-format mp4 --write-subs --write-auto-subs --sub-langs 'en' --embed-subs -o '%(title)s.%(ext)s' 'https://www.youtube.com/watch?v=VIDEO_ID'
+yt-dlp --newline -P 'downloads' -f 'bestvideo[height<=1080]+bestaudio/best[height<=1080]' --merge-output-format mp4 --write-subs --write-auto-subs --sub-langs 'en,-en-orig' --embed-subs -o '%(title)s.%(ext)s' 'https://www.youtube.com/watch?v=VIDEO_ID'
 ```
 
 Download subtitles only (converted to SRT, no video):
 
 ```powershell
-yt-dlp --newline -P 'downloads' --skip-download --write-subs --write-auto-subs --sub-langs 'en' --convert-subs srt -o '%(title)s.%(ext)s' 'https://www.youtube.com/watch?v=VIDEO_ID'
+yt-dlp --newline -P 'downloads' --skip-download --write-subs --write-auto-subs --sub-langs 'en,-en-orig' --convert-subs srt -o '%(title)s.%(ext)s' 'https://www.youtube.com/watch?v=VIDEO_ID'
 ```
 
 Download subtitles (SRT) and summarize the video:

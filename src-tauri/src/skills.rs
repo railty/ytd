@@ -17,6 +17,10 @@ const BUILTIN_SKILLS: &[(&str, &str)] = &[
         "voxcpm-video-dubbing",
         include_str!("../skills/voxcpm-video-dubbing/SKILL.md"),
     ),
+    (
+        "whisperx-diarize",
+        include_str!("../skills/whisperx-diarize/SKILL.md"),
+    ),
 ];
 
 const BUILTIN_SKILL_ASSETS: &[(&str, &str, &str)] = &[
@@ -34,6 +38,11 @@ const BUILTIN_SKILL_ASSETS: &[(&str, &str, &str)] = &[
         "voxcpm-video-dubbing",
         "scripts/dub_srt.py",
         include_str!("../skills/voxcpm-video-dubbing/scripts/dub_srt.py"),
+    ),
+    (
+        "whisperx-diarize",
+        "scripts/diarize_srt.py",
+        include_str!("../skills/whisperx-diarize/scripts/diarize_srt.py"),
     ),
 ];
 

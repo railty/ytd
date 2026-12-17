@@ -28,6 +28,7 @@ export function Sidebar() {
   const deleteConversation = useAppStore((s) => s.deleteConversation);
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -77,6 +78,20 @@ export function Sidebar() {
     } catch {
       // Ignore clipboard errors
     }
+  };
+
+  const handleRequestDelete = async (convId: string) => {
+    try {
+      const hasFiles = await api.conversationHasFiles(convId);
+      if (hasFiles) {
+        setConfirmDeleteId(convId);
+        return;
+      }
+    } catch {
+      // Fall through to safe chat-only delete
+    }
+    setConfirmDeleteId(null);
+    await deleteConversation(convId, false);
   };
 
   return (
@@ -191,13 +206,50 @@ export function Sidebar() {
                       aria-label="Delete chat"
                       onClick={(e) => {
                         e.stopPropagation();
-                        void deleteConversation(conv.id);
+                        void handleRequestDelete(conv.id);
                       }}
                       className="rounded-md p-1 text-zinc-400 transition-colors hover:bg-red-500/15 hover:text-red-500"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
+
+                  {confirmDeleteId === conv.id && (
+                    <div className="mt-1 rounded-lg border border-zinc-200 bg-white p-2 text-[11px] shadow-xs dark:border-zinc-700 dark:bg-zinc-900">
+                      <div className="mb-1.5 text-zinc-600 dark:text-zinc-300">
+                        This chat has saved files. Delete files too?
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmDeleteId(null);
+                            void deleteConversation(conv.id, false);
+                          }}
+                          className="rounded-md bg-zinc-100 px-2 py-1 font-medium text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                        >
+                          Chat only
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmDeleteId(null);
+                            void deleteConversation(conv.id, true);
+                          }}
+                          className="rounded-md bg-red-600 px-2 py-1 font-medium text-white hover:bg-red-500"
+                        >
+                          Chat + files
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="ml-auto rounded-md px-1.5 py-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </li>
               );
             })}

@@ -10,6 +10,7 @@ import type {
   GpuInfo,
   StreamChunk,
   VoxCpmStatus,
+  WhisperXStatus,
   WorkspaceListing,
 } from "./types";
 
@@ -90,6 +91,28 @@ export const api = {
     return invoke<VoxCpmStatus>("uninstall_voxcpm");
   },
 
+  getWhisperXStatus(): Promise<WhisperXStatus> {
+    return invoke<WhisperXStatus>("get_whisperx_status");
+  },
+
+  installWhisperX(
+    modelId: string | null,
+    hfToken: string | null,
+    onEvent: (evt: AddinInstallEvent) => void,
+  ): Promise<WhisperXStatus> {
+    const channel = new Channel<AddinInstallEvent>();
+    channel.onmessage = onEvent;
+    return invoke<WhisperXStatus>("install_whisperx", {
+      modelId,
+      hfToken,
+      onEvent: channel,
+    });
+  },
+
+  uninstallWhisperX(): Promise<WhisperXStatus> {
+    return invoke<WhisperXStatus>("uninstall_whisperx");
+  },
+
   listConversations(): Promise<Conversation[]> {
     return invoke<Conversation[]>("list_conversations");
   },
@@ -100,8 +123,22 @@ export const api = {
     });
   },
 
-  deleteConversation(conversationId: string): Promise<void> {
-    return invoke<void>("delete_conversation", { conversationId });
+  conversationHasFiles(conversationId: string): Promise<boolean> {
+    return invoke<boolean>("conversation_has_files", { conversationId });
+  },
+
+  openConversationFolder(conversationId: string): Promise<string> {
+    return invoke<string>("open_conversation_folder", { conversationId });
+  },
+
+  deleteConversation(
+    conversationId: string,
+    deleteFiles = false,
+  ): Promise<void> {
+    return invoke<void>("delete_conversation", {
+      conversationId,
+      deleteFiles,
+    });
   },
 
   getMessages(conversationId: string): Promise<ChatMessage[]> {

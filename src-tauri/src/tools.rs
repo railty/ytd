@@ -24,11 +24,16 @@ pub struct ToolProgressUpdate {
 
 pub struct ToolContext<'a> {
     pub workspace_root: &'a Path,
+    pub conversation_dir: &'a Path,
     pub app_skills_dir: &'a Path,
     pub bin_dir: &'a Path,
     pub voxcpm_scripts_dir: Option<&'a Path>,
     pub voxcpm_models_dir: Option<&'a Path>,
     pub voxcpm_model_id: Option<&'a str>,
+    pub whisperx_python: Option<&'a Path>,
+    pub whisperx_models_dir: Option<&'a Path>,
+    pub whisperx_model_id: Option<&'a str>,
+    pub hf_token: Option<&'a str>,
     pub powershell_timeout_secs: u64,
 }
 
@@ -206,13 +211,18 @@ pub fn workspace_tool_definitions() -> Vec<Arc<ToolDefinition>> {
     vec![
         tool_def(
             "list_directory",
-            "List files and subdirectories inside a relative path in the user's workspace folder. Use '.' or '' for the workspace root.",
+            "List files and subdirectories. Defaults to the current conversation folder ('.'). Set scope='workspace' or prefix path with 'workspace:/' to browse the workspace root or other conversation folders.",
             json!({
                 "type": "object",
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "Relative path inside the workspace (default: '.')."
+                        "description": "Relative path inside the current conversation folder (default: '.'), or a 'workspace:/...' path to read from another folder in the workspace."
+                    },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["conversation", "workspace"],
+                        "description": "Optional scope: 'conversation' (default) lists inside the current chat folder; 'workspace' lists relative to the workspace root."
                     }
                 },
                 "required": []
@@ -220,13 +230,18 @@ pub fn workspace_tool_definitions() -> Vec<Arc<ToolDefinition>> {
         ),
         tool_def(
             "read_file",
-            "Read the UTF-8 text contents of a file inside the user's workspace folder.",
+            "Read the UTF-8 text contents of a file. Defaults to the current conversation folder, and can also read files from other folders in the workspace using scope='workspace' or a 'workspace:/...' path.",
             json!({
                 "type": "object",
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "Relative path to the file inside the workspace."
+                        "description": "Relative path to the file inside the current conversation folder, or 'workspace:/...' to read from elsewhere in the workspace."
+                    },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["conversation", "workspace"],
+                        "description": "Optional scope: 'conversation' (default) or 'workspace' to resolve relative to the workspace root."
                     },
                     "start_line": {
                         "type": "integer",
@@ -242,13 +257,13 @@ pub fn workspace_tool_definitions() -> Vec<Arc<ToolDefinition>> {
         ),
         tool_def(
             "write_file",
-            "Create or overwrite a text file inside the user's workspace folder. Parent directories inside the workspace are created automatically.",
+            "Create or overwrite a text file strictly inside the current conversation folder. Parent directories inside the conversation folder are created automatically.",
             json!({
                 "type": "object",
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "Relative path to the file inside the workspace."
+                        "description": "Relative path to the file inside the current conversation folder."
                     },
                     "content": {
                         "type": "string",
@@ -260,13 +275,13 @@ pub fn workspace_tool_definitions() -> Vec<Arc<ToolDefinition>> {
         ),
         tool_def(
             "delete_file",
-            "Delete a file or empty directory inside the user's workspace folder.",
+            "Delete a file or empty directory strictly inside the current conversation folder.",
             json!({
                 "type": "object",
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "Relative path to the file or empty directory inside the workspace."
+                        "description": "Relative path to the file or empty directory inside the current conversation folder."
                     }
                 },
                 "required": ["path"]
@@ -274,7 +289,7 @@ pub fn workspace_tool_definitions() -> Vec<Arc<ToolDefinition>> {
         ),
         tool_def(
             "download_file",
-            "Download a file from an http:// or https:// URL and save it to a relative path inside the user's workspace folder.",
+            "Download a file from an http:// or https:// URL and save it to a relative path strictly inside the current conversation folder.",
             json!({
                 "type": "object",
                 "properties": {
@@ -284,7 +299,7 @@ pub fn workspace_tool_definitions() -> Vec<Arc<ToolDefinition>> {
                     },
                     "path": {
                         "type": "string",
-                        "description": "Relative destination file path inside the workspace (e.g. 'downloads/report.pdf')."
+                        "description": "Relative destination file path inside the current conversation folder (e.g. 'report.pdf')."
                     }
                 },
                 "required": ["url", "path"]
@@ -292,13 +307,13 @@ pub fn workspace_tool_definitions() -> Vec<Arc<ToolDefinition>> {
         ),
         tool_def(
             "run_powershell",
-            "Run a PowerShell command with the working directory set to the user's workspace folder. Requires user confirmation before running.",
+            "Run a PowerShell command with the working directory set to the current conversation folder. Write all outputs to the current folder ('.'); read-only inputs from other chats/workspace folders can be referenced via $env:YTD_WORKSPACE_DIR or relative '../' paths. Requires user confirmation unless allowlisted.",
             json!({
                 "type": "object",
                 "properties": {
                     "command": {
                         "type": "string",
-                        "description": "The PowerShell command to execute inside the workspace folder."
+                        "description": "The PowerShell command to execute inside the current conversation folder."
                     }
                 },
                 "required": ["command"]
@@ -306,7 +321,7 @@ pub fn workspace_tool_definitions() -> Vec<Arc<ToolDefinition>> {
         ),
         tool_def(
             "generate_speech",
-            "Generate a spoken audio (.wav) file inside the workspace from text using the local VoxCPM add-in (must be installed in Settings -> Add-ins). Supports voice design (optional 'control' description) and voice cloning ('reference_audio' + optional 'reference_text').",
+            "Generate a spoken audio (.wav) file inside the current conversation folder from text using the local VoxCPM add-in (must be installed in Settings -> Add-ins). Supports voice design (optional 'control' description) and voice cloning ('reference_audio' + optional 'reference_text'). 'reference_audio' may be in the current conversation folder or elsewhere in the workspace via 'workspace:/...'.",
             json!({
                 "type": "object",
                 "properties": {
@@ -316,7 +331,7 @@ pub fn workspace_tool_definitions() -> Vec<Arc<ToolDefinition>> {
                     },
                     "output_path": {
                         "type": "string",
-                        "description": "Relative output .wav path inside the workspace (e.g. 'narration.wav')."
+                        "description": "Relative output .wav path inside the current conversation folder (e.g. 'narration.wav')."
                     },
                     "control": {
                         "type": "string",
@@ -324,7 +339,7 @@ pub fn workspace_tool_definitions() -> Vec<Arc<ToolDefinition>> {
                     },
                     "reference_audio": {
                         "type": "string",
-                        "description": "Optional relative path to a reference audio file inside the workspace for voice cloning."
+                        "description": "Optional relative path to a reference audio file in the current conversation folder (or 'workspace:/...' for another folder in the workspace) for voice cloning."
                     },
                     "reference_text": {
                         "type": "string",
@@ -658,11 +673,20 @@ pub async fn execute_workspace_tool(
     progress_tx: Option<mpsc::UnboundedSender<ToolProgressUpdate>>,
 ) -> Result<String, String> {
     let workspace_root = ctx.workspace_root;
+    let conv_dir = ctx.conversation_dir;
     match name {
         "list_directory" => {
             let rel = args.get("path").and_then(Value::as_str).unwrap_or(".");
-            let target = workspace::resolve_safe_path(workspace_root, rel)?;
+            let scope = args.get("scope").and_then(Value::as_str);
+            let target =
+                workspace::resolve_read_path(workspace_root, conv_dir, rel, scope, true)?;
             if !target.exists() {
+                if target == conv_dir {
+                    return Ok(
+                        "Current conversation folder is empty (no files created in this chat yet)."
+                            .to_string(),
+                    );
+                }
                 return Err(format!("Directory does not exist: '{rel}'"));
             }
             if !target.is_dir() {
@@ -701,7 +725,9 @@ pub async fn execute_workspace_tool(
 
         "read_file" => {
             let rel = get_str(args, "path")?;
-            let target = workspace::resolve_safe_path(workspace_root, rel)?;
+            let scope = args.get("scope").and_then(Value::as_str);
+            let target =
+                workspace::resolve_read_path(workspace_root, conv_dir, rel, scope, true)?;
             if !target.exists() {
                 return Err(format!("File does not exist: '{rel}'"));
             }
@@ -765,7 +791,8 @@ pub async fn execute_workspace_tool(
         "write_file" => {
             let rel = get_str(args, "path")?;
             let content = get_str(args, "content")?;
-            let target = workspace::resolve_safe_path(workspace_root, rel)?;
+            let target = workspace::resolve_write_path(conv_dir, rel)?;
+            workspace::ensure_conversation_dir(conv_dir)?;
 
             if let Some(parent) = target.parent() {
                 tokio::fs::create_dir_all(parent)
@@ -785,9 +812,9 @@ pub async fn execute_workspace_tool(
 
         "delete_file" => {
             let rel = get_str(args, "path")?;
-            let target = workspace::resolve_safe_path(workspace_root, rel)?;
-            if target == workspace_root {
-                return Err("Refusing to delete the workspace root directory.".to_string());
+            let target = workspace::resolve_write_path(conv_dir, rel)?;
+            if target == conv_dir {
+                return Err("Refusing to delete the conversation root directory.".to_string());
             }
             if !target.exists() {
                 return Err(format!("Path does not exist: '{rel}'"));
@@ -813,7 +840,8 @@ pub async fn execute_workspace_tool(
                 return Err("Only http:// and https:// URLs are allowed.".to_string());
             }
 
-            let target = workspace::resolve_safe_path(workspace_root, rel)?;
+            let target = workspace::resolve_write_path(conv_dir, rel)?;
+            workspace::ensure_conversation_dir(conv_dir)?;
             if let Some(parent) = target.parent() {
                 tokio::fs::create_dir_all(parent)
                     .await
@@ -882,12 +910,15 @@ pub async fn execute_workspace_tool(
             let command = get_str(args, "command")?;
             let timeout_secs = ctx.powershell_timeout_secs.clamp(5, 3600);
             let augmented_path = build_augmented_path(ctx.bin_dir, ctx.voxcpm_scripts_dir);
+            workspace::ensure_conversation_dir(conv_dir)?;
             let mut cmd = Command::new("powershell");
             cmd.args(["-NoProfile", "-NonInteractive", "-Command", command])
-                .current_dir(workspace_root)
+                .current_dir(conv_dir)
                 .env("PATH", augmented_path)
                 .env("YTD_BIN_DIR", ctx.bin_dir)
                 .env("YTD_SKILLS_DIR", ctx.app_skills_dir)
+                .env("YTD_WORKSPACE_DIR", workspace_root)
+                .env("YTD_CHAT_DIR", conv_dir)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -897,6 +928,20 @@ pub async fn execute_workspace_tool(
             }
             if let Some(model_id) = ctx.voxcpm_model_id {
                 cmd.env("YTD_VOXCPM_MODEL", model_id);
+            }
+            if let Some(wx_py) = ctx.whisperx_python {
+                cmd.env("YTD_WHISPERX_PYTHON", wx_py);
+            }
+            if let Some(wx_models) = ctx.whisperx_models_dir {
+                cmd.env("YTD_WHISPERX_MODELS_DIR", wx_models);
+            }
+            if let Some(wx_model) = ctx.whisperx_model_id {
+                cmd.env("YTD_WHISPERX_MODEL", wx_model);
+            }
+            if let Some(tok) = ctx.hf_token {
+                if !tok.trim().is_empty() {
+                    cmd.env("HF_TOKEN", tok.trim());
+                }
             }
             #[cfg(target_os = "windows")]
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
@@ -994,7 +1039,8 @@ pub async fn execute_workspace_tool(
                 );
             }
 
-            let out_target = workspace::resolve_safe_path(workspace_root, output_rel)?;
+            let out_target = workspace::resolve_write_path(conv_dir, output_rel)?;
+            workspace::ensure_conversation_dir(conv_dir)?;
             if let Some(parent) = out_target.parent() {
                 tokio::fs::create_dir_all(parent)
                     .await
@@ -1003,7 +1049,8 @@ pub async fn execute_workspace_tool(
 
             let mut cli_args: Vec<String> = Vec::new();
             if let Some(ref_rel) = ref_audio_rel {
-                let ref_target = workspace::resolve_safe_path(workspace_root, ref_rel)?;
+                let ref_target =
+                    workspace::resolve_read_path(workspace_root, conv_dir, ref_rel, None, true)?;
                 if !ref_target.is_file() {
                     return Err(format!("Reference audio file does not exist: '{ref_rel}'"));
                 }
@@ -1054,7 +1101,7 @@ pub async fn execute_workspace_tool(
 
             let mut cmd = Command::new(&voxcpm_exe);
             cmd.args(&cli_args)
-                .current_dir(workspace_root)
+                .current_dir(conv_dir)
                 .env("PATH", augmented_path)
                 .env("PYTHONUNBUFFERED", "1")
                 .env("HF_HUB_DISABLE_TELEMETRY", "1")

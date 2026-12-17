@@ -23,7 +23,17 @@ original background music/SFX and cloning the original speaker's voice locally o
 
 ---
 
-## End-to-End Workflow
+## End-to-End Workflow (Single-Speaker vs. Multi-Speaker)
+
+- **Single-speaker videos (podcasts, solo explainers):** Follow Steps 0–4 below using `--reference-audio`.
+- **Multi-speaker videos (2+ people, conversations, interviews, brother/sister or gaming banter):**
+  1. Run **Step 1 (Demucs)** FIRST to isolate clean `vocals.wav` and `bgm_full.wav`.
+  2. Call `load_skill` for **`whisperx-diarize`** and run `diarize_srt.py` on `vocals.wav` (e.g., `--num-speakers 2`) to produce a speaker-tagged `dub_scratch/source.diarized.srt` (`[SPEAKER_00]`, `[SPEAKER_01]`) and `dub_scratch/speakers/speakers.json` (auto-extracted solo voice reference WAV + exact transcript per speaker).
+  3. Call `load_skill` for **`srt-dubbing-translate`** on `dub_scratch/source.diarized.srt` — it preserves `[SPEAKER_XX]` tags on every translated cue.
+  4. In **Step 2 & Step 3**, pass `--speaker-map 'dub_scratch/speakers/speakers.json'` to `dub_srt.py` instead of a single `--reference-audio` so every speaker is dubbed in their own cloned voice in a single VoxCPM2 model load.
+  5. Finish with **Step 4 (Mix & Mux)**.
+
+---
 
 ### Step 0 — Ensure Translated SRT Exists (Auto-Chain `srt-dubbing-translate`)
 
@@ -62,7 +72,13 @@ Before dubbing a full-length video—or whenever the user asks for a partial pre
 - **Always write per-line WAVs into `<lang>_lines` with `--resume`.** If the user approves the preview and asks to dub the full video, Step 3 automatically reuses every already-generated line with zero wasted GPU time!
 
 ```powershell
+# Single-speaker preview (first 2 minutes)
 python "$env:YTD_SKILLS_DIR\voxcpm-video-dubbing\scripts\dub_srt.py" --srt 'video.zh.srt' --reference-audio 'dub_scratch/ref_vocals_12s.wav' --lines-dir 'dub_scratch/zh_lines' --output 'dub_scratch/video.zh_preview_voice.wav' --max-seconds 120 --cfg-value 2.2 --steps 12 --seed 123 --resume
+```
+
+```powershell
+# Multi-speaker preview (uses speakers.json from whisperx-diarize)
+python "$env:YTD_SKILLS_DIR\voxcpm-video-dubbing\scripts\dub_srt.py" --srt 'video.zh.srt' --speaker-map 'dub_scratch/speakers/speakers.json' --lines-dir 'dub_scratch/zh_lines' --output 'dub_scratch/video.zh_preview_voice.wav' --max-seconds 120 --cfg-value 2.2 --steps 12 --seed 123 --resume
 ```
 
 *(Optional: for high-fidelity cloning when you have the exact transcript of the reference clip, pass `--prompt-audio 'dub_scratch/ref_vocals_12s.wav' --prompt-text '<exact transcript>'`. If you have a trained LoRA checkpoint directory, pass BOTH `--lora-path '<dir>'` AND `--reference-audio 'dub_scratch/ref_vocals_12s.wav'`.)*
@@ -74,7 +90,13 @@ python "$env:YTD_SKILLS_DIR\voxcpm-video-dubbing\scripts\dub_srt.py" --srt 'vide
 Run `dub_srt.py` across the full translated `.srt` with `--resume` (loads the VoxCPM model once and skips any lines already generated in the preview):
 
 ```powershell
+# Single-speaker full dub
 python "$env:YTD_SKILLS_DIR\voxcpm-video-dubbing\scripts\dub_srt.py" --srt 'video.zh.srt' --reference-audio 'dub_scratch/ref_vocals_12s.wav' --lines-dir 'dub_scratch/zh_lines' --output 'dub_scratch/video.zh_voice.wav' --cfg-value 2.2 --steps 12 --seed 123 --resume
+```
+
+```powershell
+# Multi-speaker full dub
+python "$env:YTD_SKILLS_DIR\voxcpm-video-dubbing\scripts\dub_srt.py" --srt 'video.zh.srt' --speaker-map 'dub_scratch/speakers/speakers.json' --lines-dir 'dub_scratch/zh_lines' --output 'dub_scratch/video.zh_voice.wav' --cfg-value 2.2 --steps 12 --seed 123 --resume
 ```
 
 - **Re-rolling a single bad line:** Delete just `dub_scratch/zh_lines/0042.wav` with `delete_file`, then re-run `dub_srt.py` with `--resume` and a different `--seed` (e.g. `--seed 456`) to regenerate only that line and re-assemble the full timeline WAV.

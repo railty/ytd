@@ -7,7 +7,7 @@ mod skills;
 mod tools;
 mod workspace;
 
-use addins::{AddinInstallEvent, GpuInfo, VoxCpmStatus};
+use addins::{AddinInstallEvent, GpuInfo, VoxCpmStatus, WhisperXStatus};
 use db::{ChatMessage, Conversation, Database};
 use deps::{DepSyncEvent, DepSyncSummary, DependenciesStatus};
 use llm::{GenerationState, StreamChunk};
@@ -40,7 +40,21 @@ fn list_workspace_entries(
     let current_settings = settings::load_settings(&app)?;
     let workspace_root = workspace::ensure_workspace_dir(&app, &current_settings.workspace_path)?;
     workspace::allow_workspace_asset_scope(&app, &workspace_root);
-    workspace::list_directory_entries(&workspace_root, relative_path.as_deref().unwrap_or(""))
+    let rel = relative_path.as_deref().unwrap_or("");
+    let target = workspace::resolve_safe_path(&workspace_root, rel)?;
+    if !target.exists() {
+        let norm = rel.trim().replace('\\', "/");
+        if norm == workspace::CHATS_DIR_NAME
+            || norm.starts_with(&format!("{}/", workspace::CHATS_DIR_NAME))
+        {
+            return Ok(WorkspaceListing {
+                workspace_root: workspace_root.to_string_lossy().to_string(),
+                relative_path: norm,
+                entries: Vec::new(),
+            });
+        }
+    }
+    workspace::list_directory_entries(&workspace_root, rel)
 }
 
 #[tauri::command]
@@ -144,6 +158,29 @@ async fn uninstall_voxcpm(app: AppHandle) -> Result<VoxCpmStatus, String> {
 }
 
 #[tauri::command]
+fn get_whisperx_status(app: AppHandle) -> Result<WhisperXStatus, String> {
+    addins::get_whisperx_status(&app)
+}
+
+#[tauri::command]
+async fn install_whisperx(
+    app: AppHandle,
+    model_id: Option<String>,
+    hf_token: Option<String>,
+    on_event: Channel<AddinInstallEvent>,
+) -> Result<WhisperXStatus, String> {
+    addins::install_whisperx(&app, model_id, hf_token, |evt| {
+        let _ = on_event.send(evt);
+    })
+    .await
+}
+
+#[tauri::command]
+async fn uninstall_whisperx(app: AppHandle) -> Result<WhisperXStatus, String> {
+    addins::uninstall_whisperx(&app).await
+}
+
+#[tauri::command]
 fn list_conversations(db: State<'_, Database>) -> Result<Vec<Conversation>, String> {
     db.list_conversations()
 }
@@ -157,8 +194,73 @@ fn create_conversation(
 }
 
 #[tauri::command]
-fn delete_conversation(db: State<'_, Database>, conversation_id: String) -> Result<(), String> {
-    db.delete_conversation(&conversation_id)
+fn conversation_has_files(
+    app: AppHandle,
+    db: State<'_, Database>,
+    conversation_id: String,
+) -> Result<bool, String> {
+    let Some(conv) = db.get_conversation(&conversation_id)? else {
+        return Ok(false);
+    };
+    let current_settings = settings::load_settings(&app)?;
+    let workspace_root = workspace::ensure_workspace_dir(&app, &current_settings.workspace_path)?;
+    let conv_dir = workspace::conversation_dir_path(&workspace_root, &conv.folder_name)?;
+    if !conv_dir.is_dir() {
+        return Ok(false);
+    }
+    let mut entries = std::fs::read_dir(&conv_dir)
+        .map_err(|e| format!("Failed to inspect conversation folder: {e}"))?;
+    Ok(entries.next().is_some())
+}
+
+#[tauri::command]
+fn open_conversation_folder(
+    app: AppHandle,
+    db: State<'_, Database>,
+    conversation_id: String,
+) -> Result<String, String> {
+    let conv = db
+        .get_conversation(&conversation_id)?
+        .ok_or_else(|| format!("Conversation not found: {conversation_id}"))?;
+    let current_settings = settings::load_settings(&app)?;
+    let workspace_root = workspace::ensure_workspace_dir(&app, &current_settings.workspace_path)?;
+    let conv_dir = workspace::conversation_dir_path(&workspace_root, &conv.folder_name)?;
+    workspace::ensure_conversation_dir(&conv_dir)?;
+    let dir_str = conv_dir.to_string_lossy().to_string();
+    app.opener()
+        .open_path(&dir_str, None::<&str>)
+        .map_err(|e| format!("Failed to open conversation folder: {e}"))?;
+    Ok(dir_str)
+}
+
+#[tauri::command]
+fn delete_conversation(
+    app: AppHandle,
+    db: State<'_, Database>,
+    conversation_id: String,
+    delete_files: Option<bool>,
+) -> Result<(), String> {
+    let conv_folder = if delete_files.unwrap_or(false) {
+        db.get_conversation(&conversation_id)?
+            .map(|c| c.folder_name)
+    } else {
+        None
+    };
+
+    db.delete_conversation(&conversation_id)?;
+
+    if let Some(folder_name) = conv_folder {
+        let current_settings = settings::load_settings(&app)?;
+        let workspace_root =
+            workspace::ensure_workspace_dir(&app, &current_settings.workspace_path)?;
+        let conv_dir = workspace::conversation_dir_path(&workspace_root, &folder_name)?;
+        if conv_dir.exists() && conv_dir != workspace_root {
+            std::fs::remove_dir_all(&conv_dir)
+                .map_err(|e| format!("Chat deleted, but failed to remove chat files: {e}"))?;
+        }
+    }
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -251,11 +353,23 @@ async fn send_message(
 
     let current_settings = settings::load_settings(&app)?;
     let workspace_root = workspace::ensure_workspace_dir(&app, &current_settings.workspace_path)?;
+    let conv = db
+        .get_conversation(&conversation_id)?
+        .ok_or_else(|| format!("Conversation not found: {conversation_id}"))?;
+    let conv_rel_dir = workspace::conversation_relative_dir(&conv.folder_name);
+    let conv_dir = workspace::conversation_dir_path(&workspace_root, &conv.folder_name)?;
     let app_skills_dir = skills::app_skills_dir(&app)?;
     let bin_dir = deps::bin_dir(&app)?;
     let voxcpm_scripts_dir = addins::voxcpm_scripts_dir(&app).ok().filter(|p| p.is_dir());
     let voxcpm_models_dir = addins::voxcpm_models_dir(&app).ok().filter(|p| p.is_dir());
     let voxcpm_model_id = addins::load_voxcpm_state(&app).map(|s| s.model_id);
+    let whisperx_python = addins::whisperx_python_exe_path(&app)
+        .ok()
+        .filter(|p| p.is_file());
+    let whisperx_models_dir = addins::whisperx_models_dir(&app)
+        .ok()
+        .filter(|p| p.is_dir());
+    let whisperx_model_id = addins::load_whisperx_state(&app).map(|s| s.model_id);
     let prior_history = db.get_messages(&conversation_id)?;
 
     if prior_history.is_empty() {
@@ -272,11 +386,16 @@ async fn send_message(
         &prior_history,
         trimmed_prompt,
         &workspace_root,
+        &conv_dir,
+        &conv_rel_dir,
         &app_skills_dir,
         &bin_dir,
         voxcpm_scripts_dir.as_deref(),
         voxcpm_models_dir.as_deref(),
         voxcpm_model_id.as_deref(),
+        whisperx_python.as_deref(),
+        whisperx_models_dir.as_deref(),
+        whisperx_model_id.as_deref(),
         &approval_state,
         cancel_rx,
         |chunk| {
@@ -357,8 +476,13 @@ pub fn run() {
             get_voxcpm_status,
             install_voxcpm,
             uninstall_voxcpm,
+            get_whisperx_status,
+            install_whisperx,
+            uninstall_whisperx,
             list_conversations,
             create_conversation,
+            conversation_has_files,
+            open_conversation_folder,
             delete_conversation,
             get_messages,
             undo_to_message,

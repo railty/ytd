@@ -41,6 +41,8 @@ pub struct AppSettings {
     pub max_tool_rounds: usize,
     #[serde(default = "default_dependencies")]
     pub dependencies: Vec<DependencySpec>,
+    #[serde(default)]
+    pub hf_token: String,
 }
 
 fn default_llm_url() -> String {
@@ -135,6 +137,7 @@ impl Default for AppSettings {
             powershell_timeout_secs: default_powershell_timeout_secs(),
             max_tool_rounds: default_max_tool_rounds(),
             dependencies: default_dependencies(),
+            hf_token: String::new(),
         }
     }
 }

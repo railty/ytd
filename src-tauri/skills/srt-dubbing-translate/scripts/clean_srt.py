@@ -16,6 +16,7 @@ LANG_TARGETS = {
 }
 
 NON_SPEECH_RE = re.compile(r"\[(?:laughter|music|applause|cheering|sigh|cough|inaudible|__)\]", re.IGNORECASE)
+SPEAKER_TAG_RE = re.compile(r"^\s*\[([A-Za-z0-9_\- ]{1,32})\]\s*")
 
 
 def ts_to_ms(ts: str) -> int:
@@ -35,11 +36,21 @@ def ms_to_ts(ms: int) -> str:
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
-def clean_line(text: str) -> str:
+def parse_speaker_and_clean(text: str) -> tuple[str | None, bool, str]:
+    speaker = None
+    has_chevron = False
+    m = SPEAKER_TAG_RE.match(text)
+    if m:
+        tag = m.group(1).strip()
+        if not NON_SPEECH_RE.fullmatch(f"[{tag}]"):
+            speaker = tag
+            text = text[m.end() :]
+    if re.match(r"^\s*>>\s*", text):
+        has_chevron = True
+        text = re.sub(r"^\s*>>\s*", "", text)
     text = NON_SPEECH_RE.sub("", text)
-    text = re.sub(r"^\s*>>\s*", "", text)
     text = re.sub(r"\s+", " ", text).strip()
-    return text
+    return speaker, has_chevron, text
 
 
 def parse_srt(path: Path):
@@ -57,14 +68,32 @@ def parse_srt(path: Path):
             continue
         start_ms = ts_to_ms(m.group(1))
         end_ms = ts_to_ms(m.group(2))
-        text_lines = [clean_line(l) for l in lines[2:]]
-        text_lines = [l for l in text_lines if l]
         if end_ms - start_ms <= 50:
             short_transition_count += 1
             continue
-        if not text_lines:
+        parsed_lines = []
+        cue_speaker = None
+        cue_break = False
+        for l in lines[2:]:
+            spk, has_chev, cleaned = parse_speaker_and_clean(l)
+            if spk and cue_speaker is None:
+                cue_speaker = spk
+            if has_chev:
+                cue_break = True
+            if cleaned:
+                parsed_lines.append((spk, has_chev, cleaned))
+        if not parsed_lines:
             continue
-        parsed.append({"start": start_ms, "end": end_ms, "lines": text_lines})
+        parsed.append(
+            {
+                "start": start_ms,
+                "end": end_ms,
+                "lines": [x[2] for x in parsed_lines],
+                "speaker": cue_speaker,
+                "break": cue_break,
+                "last_break": parsed_lines[-1][1],
+            }
+        )
 
     # Auto-detect YouTube rolling captions (many <=50ms cues or repeated prev line)
     overlap_repeats = 0
@@ -79,9 +108,17 @@ def parse_srt(path: Path):
         new_text = item["lines"][-1] if is_rolling else " ".join(item["lines"])
         if not new_text:
             continue
-        if chunks and chunks[-1]["text"] == new_text:
+        if chunks and chunks[-1]["text"] == new_text and chunks[-1]["speaker"] == item["speaker"]:
             continue
-        chunks.append({"start": item["start"], "end": item["end"], "text": new_text})
+        chunks.append(
+            {
+                "start": item["start"],
+                "end": item["end"],
+                "text": new_text,
+                "speaker": item["speaker"],
+                "break": item["last_break"] if is_rolling else item["break"],
+            }
+        )
     return chunks, is_rolling
 
 
@@ -98,7 +135,15 @@ def split_into_sentences(chunks, lang: str):
         for i, tok in enumerate(toks):
             w_dur = dur * (len(tok) / total_chars)
             w_end = ch["end"] if i == len(toks) - 1 else cur + w_dur
-            words.append({"w": tok, "start": cur, "end": w_end})
+            words.append(
+                {
+                    "w": tok,
+                    "start": cur,
+                    "end": w_end,
+                    "speaker": ch.get("speaker"),
+                    "break": bool(ch.get("break")) and i == 0,
+                }
+            )
             cur = w_end
 
     segments = []
@@ -112,7 +157,7 @@ def split_into_sentences(chunks, lang: str):
         start = int(round(buf[0]["start"]))
         end = int(round(buf[-1]["end"]))
         dur_s = (end - start) / 1000.0
-        segments.append({
+        seg = {
             "id": len(segments) + 1,
             "start_ms": start,
             "end_ms": end,
@@ -122,12 +167,17 @@ def split_into_sentences(chunks, lang: str):
             "src": text,
             "target_units": max(2, round(dur_s * target_rate)),
             "unit": unit_name,
-        })
+        }
+        if buf[0].get("speaker"):
+            seg["speaker"] = buf[0]["speaker"]
+        segments.append(seg)
         buf = []
 
     for w in words:
-        if buf and (w["start"] - buf[-1]["end"]) > 600:
-            flush()
+        if buf:
+            speaker_changed = w.get("speaker") != buf[-1].get("speaker")
+            if speaker_changed or w.get("break") or (w["start"] - buf[-1]["end"]) > 600:
+                flush()
         buf.append(w)
         tok = w["w"]
         dur_so_far = (buf[-1]["end"] - buf[0]["start"]) / 1000.0
@@ -175,13 +225,26 @@ def main():
 
     seg_json = out_dir / "segments.json"
     seg_txt = out_dir / "segments_compact.txt"
+    has_speakers = any(s.get("speaker") for s in segments)
     seg_json.write_text(json.dumps(segments, ensure_ascii=False, indent=2), encoding="utf-8")
-    seg_txt.write_text(
-        "\n".join(f"{s['id']}|{s['dur']}s|~{s['target_units']}{s['unit']}|{s['src']}" for s in segments),
-        encoding="utf-8",
-    )
+    if has_speakers:
+        seg_txt.write_text(
+            "\n".join(
+                f"{s['id']}|{s.get('speaker', 'SPEAKER_00')}|{s['dur']}s|~{s['target_units']}{s['unit']}|{s['src']}"
+                for s in segments
+            ),
+            encoding="utf-8",
+        )
+    else:
+        seg_txt.write_text(
+            "\n".join(f"{s['id']}|{s['dur']}s|~{s['target_units']}{s['unit']}|{s['src']}" for s in segments),
+            encoding="utf-8",
+        )
 
     print(f"Detected rolling captions: {is_rolling}")
+    if has_speakers:
+        unique_spks = sorted({s.get("speaker") for s in segments if s.get("speaker")})
+        print(f"Detected speakers ({len(unique_spks)}): {', '.join(unique_spks)}")
     print(f"Raw chunks: {len(chunks)} -> Clean segments: {len(segments)}")
     if segments:
         print(f"Timeline: {segments[0]['start']} --> {segments[-1]['end']}")

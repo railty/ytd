@@ -18,6 +18,7 @@ const MIN_VRAM_MB: u64 = 8192;
 
 pub const DEFAULT_VOXCPM_2B_MODEL: &str = "openbmb/VoxCPM2";
 pub const DEFAULT_VOXCPM_HALF_B_MODEL: &str = "openbmb/VoxCPM-0.5B";
+pub const DEFAULT_WHISPERX_MODEL: &str = "large-v3";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,6 +44,27 @@ pub struct VoxCpmStateFile {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoxCpmStatus {
+    pub installed: bool,
+    pub uv_installed: bool,
+    pub venv_installed: bool,
+    pub model_id: Option<String>,
+    pub cuda_index: Option<String>,
+    pub installed_at: Option<String>,
+    pub venv_dir: String,
+    pub models_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WhisperXStateFile {
+    pub model_id: String,
+    pub cuda_index: String,
+    pub installed_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhisperXStatus {
     pub installed: bool,
     pub uv_installed: bool,
     pub venv_installed: bool,
@@ -642,6 +664,7 @@ pub async fn install_voxcpm(
         ),
         ("HF_HOME", models_dir.to_string_lossy().to_string()),
         ("HF_HUB_DISABLE_TELEMETRY", "1".to_string()),
+        ("HF_HUB_DISABLE_SYMLINKS_WARNING", "1".to_string()),
         ("PYTHONUNBUFFERED", "1".to_string()),
     ];
 
@@ -741,7 +764,7 @@ pub async fn install_voxcpm(
     });
 
     let download_script = format!(
-        "from huggingface_hub import snapshot_download; path = snapshot_download({chosen_model:?}); print('Model cached at:', path)"
+        "from huggingface_hub import snapshot_download; from huggingface_hub.file_download import are_symlinks_supported; are_symlinks_supported(); path = snapshot_download({chosen_model:?}, max_workers=1); print('Model cached at:', path)"
     );
     run_command_streaming(
         &venv_python,
@@ -778,4 +801,305 @@ pub async fn uninstall_voxcpm(app: &AppHandle) -> Result<VoxCpmStatus, String> {
             .map_err(|e| format!("Failed to remove VoxCPM add-in folder (is it currently running?): {e}"))?;
     }
     get_voxcpm_status(app)
+}
+
+// ---------------------------------------------------------------------------
+// WhisperX + PyAnnote Diarization Add-in
+// ---------------------------------------------------------------------------
+
+pub fn whisperx_root(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(addins_root(app)?.join("whisperx"))
+}
+
+pub fn whisperx_venv_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(whisperx_root(app)?.join("venv"))
+}
+
+pub fn whisperx_python_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(whisperx_root(app)?.join("python"))
+}
+
+pub fn whisperx_models_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(whisperx_root(app)?.join("models"))
+}
+
+pub fn whisperx_python_exe_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let venv = whisperx_venv_dir(app)?;
+    Ok(voxcpm_python_exe(&venv))
+}
+
+fn whisperx_state_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(whisperx_root(app)?.join("state.json"))
+}
+
+pub fn load_whisperx_state(app: &AppHandle) -> Option<WhisperXStateFile> {
+    let path = whisperx_state_path(app).ok()?;
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn save_whisperx_state(app: &AppHandle, state: &WhisperXStateFile) -> Result<(), String> {
+    let root = whisperx_root(app)?;
+    fs::create_dir_all(&root)
+        .map_err(|e| format!("Failed to create WhisperX add-in directory: {e}"))?;
+    let path = whisperx_state_path(app)?;
+    let json = serde_json::to_string_pretty(state)
+        .map_err(|e| format!("Failed to serialize WhisperX state: {e}"))?;
+    fs::write(&path, json).map_err(|e| format!("Failed to write WhisperX state: {e}"))
+}
+
+pub fn get_whisperx_status(app: &AppHandle) -> Result<WhisperXStatus, String> {
+    let bin = deps::bin_dir(app)?;
+    let uv_exe = bin.join("uv.exe");
+    let venv_dir = whisperx_venv_dir(app)?;
+    let models_dir = whisperx_models_dir(app)?;
+    let python_exe = whisperx_python_exe_path(app)?;
+    let state = load_whisperx_state(app);
+
+    let venv_installed = python_exe.is_file();
+    let installed = venv_installed && state.is_some();
+
+    Ok(WhisperXStatus {
+        installed,
+        uv_installed: uv_exe.is_file(),
+        venv_installed,
+        model_id: state.as_ref().map(|s| s.model_id.clone()),
+        cuda_index: state.as_ref().map(|s| s.cuda_index.clone()),
+        installed_at: state.map(|s| s.installed_at),
+        venv_dir: venv_dir.to_string_lossy().to_string(),
+        models_dir: models_dir.to_string_lossy().to_string(),
+    })
+}
+
+pub async fn install_whisperx(
+    app: &AppHandle,
+    model_id: Option<String>,
+    hf_token: Option<String>,
+    mut emit: impl FnMut(AddinInstallEvent),
+) -> Result<WhisperXStatus, String> {
+    // 1. Check GPU requirement first
+    emit(AddinInstallEvent::Stage {
+        stage: "gpu".to_string(),
+        message: "Checking NVIDIA GPU & VRAM…".to_string(),
+        percent: Some(5),
+    });
+
+    let gpu = check_gpu_capability().await;
+    if !gpu.meets_minimum {
+        return Err(gpu.reason);
+    }
+
+    let chosen_model = model_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_WHISPERX_MODEL.to_string());
+
+    let token_clean = hf_token
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let cuda_index = select_cuda_wheel_index(gpu.cuda_version.as_deref());
+    let pytorch_index_url = format!("https://download.pytorch.org/whl/{cuda_index}");
+
+    let bin_dir = deps::bin_dir(app)?;
+    let root = whisperx_root(app)?;
+    let venv_dir = whisperx_venv_dir(app)?;
+    let python_dir = whisperx_python_dir(app)?;
+    let models_dir = whisperx_models_dir(app)?;
+
+    fs::create_dir_all(&root)
+        .map_err(|e| format!("Failed to create WhisperX directory: {e}"))?;
+    fs::create_dir_all(&python_dir)
+        .map_err(|e| format!("Failed to create Python directory: {e}"))?;
+    fs::create_dir_all(&models_dir)
+        .map_err(|e| format!("Failed to create models directory: {e}"))?;
+
+    // 2. Ensure uv.exe is installed
+    let uv_exe = ensure_uv_installed(&bin_dir, &mut emit).await?;
+
+    let mut common_envs = vec![
+        (
+            "UV_PYTHON_INSTALL_DIR",
+            python_dir.to_string_lossy().to_string(),
+        ),
+        ("HF_HOME", models_dir.to_string_lossy().to_string()),
+        ("TORCH_HOME", models_dir.to_string_lossy().to_string()),
+        ("HF_HUB_DISABLE_TELEMETRY", "1".to_string()),
+        ("HF_HUB_DISABLE_SYMLINKS_WARNING", "1".to_string()),
+        ("PYTHONUNBUFFERED", "1".to_string()),
+    ];
+    if let Some(ref tok) = token_clean {
+        common_envs.push(("HF_TOKEN", tok.clone()));
+    }
+
+    // 3. Create isolated Python 3.11 virtual environment
+    emit(AddinInstallEvent::Stage {
+        stage: "venv".to_string(),
+        message: "Setting up isolated Python 3.11 environment…".to_string(),
+        percent: Some(15),
+    });
+
+    let venv_str = venv_dir.to_string_lossy().to_string();
+    run_command_streaming(
+        &uv_exe,
+        &["venv", "--python", "3.11", "--allow-existing", &venv_str],
+        &common_envs,
+        &mut emit,
+    )
+    .await?;
+
+    let venv_python = voxcpm_python_exe(&venv_dir);
+    let venv_python_str = venv_python.to_string_lossy().to_string();
+
+    // 4. Install WhisperX and audio helpers
+    emit(AddinInstallEvent::Stage {
+        stage: "whisperx".to_string(),
+        message: "Installing WhisperX, faster-whisper, and PyAnnote…".to_string(),
+        percent: Some(30),
+    });
+
+    run_command_streaming(
+        &uv_exe,
+        &[
+            "pip",
+            "install",
+            "--python",
+            &venv_python_str,
+            "--upgrade",
+            "whisperx",
+            "soundfile",
+            "scipy",
+        ],
+        &common_envs,
+        &mut emit,
+    )
+    .await?;
+
+    // 5. Install PyTorch CUDA wheels AFTER whisperx so PyPI's CPU wheel cannot overwrite them
+    emit(AddinInstallEvent::Stage {
+        stage: "pytorch".to_string(),
+        message: format!("Installing PyTorch CUDA ({cuda_index}) — this is ~2.5 GB…"),
+        percent: Some(50),
+    });
+
+    run_command_streaming(
+        &uv_exe,
+        &[
+            "pip",
+            "install",
+            "--python",
+            &venv_python_str,
+            "--reinstall-package",
+            "torch",
+            "--reinstall-package",
+            "torchaudio",
+            "torch",
+            "torchaudio",
+            "--index-url",
+            &pytorch_index_url,
+        ],
+        &common_envs,
+        &mut emit,
+    )
+    .await?;
+
+    // 6. Verify PyTorch CUDA & WhisperX import
+    emit(AddinInstallEvent::Stage {
+        stage: "verify".to_string(),
+        message: "Verifying PyTorch CUDA & WhisperX…".to_string(),
+        percent: Some(68),
+    });
+
+    run_command_streaming(
+        &venv_python,
+        &[
+            "-c",
+            "import torch, whisperx; print('PyTorch:', torch.__version__, 'CUDA:', torch.version.cuda, 'Available:', torch.cuda.is_available()); assert torch.cuda.is_available(), f'PyTorch CUDA is not available (torch={torch.__version__}, cuda={torch.version.cuda})'",
+        ],
+        &common_envs,
+        &mut emit,
+    )
+    .await?;
+
+    // 7. Pre-download Whisper ASR model weights
+    emit(AddinInstallEvent::Stage {
+        stage: "model".to_string(),
+        message: format!("Downloading Whisper {chosen_model} weights…"),
+        percent: Some(78),
+    });
+
+    let whisper_dl = format!(
+        "from faster_whisper import download_model; path = download_model({chosen_model:?}); print('Whisper model cached at:', path)"
+    );
+    run_command_streaming(
+        &venv_python,
+        &["-c", &whisper_dl],
+        &common_envs,
+        &mut emit,
+    )
+    .await?;
+
+    // 8. If HF token is provided, pre-download PyAnnote speaker-diarization-3.1
+    if token_clean.is_some() {
+        emit(AddinInstallEvent::Stage {
+            stage: "pyannote".to_string(),
+            message: "Downloading PyAnnote speaker-diarization-3.1 weights…".to_string(),
+            percent: Some(90),
+        });
+
+        let pyannote_dl = concat!(
+            "import os; ",
+            "from huggingface_hub import snapshot_download; ",
+            "from huggingface_hub.file_download import are_symlinks_supported; ",
+            "are_symlinks_supported(); ",
+            "tok = os.environ['HF_TOKEN']; ",
+            "p1 = snapshot_download('pyannote/speaker-diarization-3.1', token=tok, max_workers=1); ",
+            "p2 = snapshot_download('pyannote/segmentation-3.0', token=tok, max_workers=1); ",
+            "print('PyAnnote cached at:', p1, p2)"
+        );
+        run_command_streaming(
+            &venv_python,
+            &["-c", pyannote_dl],
+            &common_envs,
+            &mut emit,
+        )
+        .await
+        .map_err(|e| {
+            format!(
+                "PyAnnote download failed. Make sure your Hugging Face token is valid and you accepted the license agreements for BOTH 'pyannote/speaker-diarization-3.1' and 'pyannote/segmentation-3.0'.\n\n{e}"
+            )
+        })?;
+    }
+
+    save_whisperx_state(
+        app,
+        &WhisperXStateFile {
+            model_id: chosen_model,
+            cuda_index: cuda_index.to_string(),
+            installed_at: Utc::now().to_rfc3339(),
+        },
+    )?;
+
+    emit(AddinInstallEvent::Stage {
+        stage: "done".to_string(),
+        message: "WhisperX & PyAnnote add-in is installed and ready!".to_string(),
+        percent: Some(100),
+    });
+
+    get_whisperx_status(app)
+}
+
+pub async fn uninstall_whisperx(app: &AppHandle) -> Result<WhisperXStatus, String> {
+    let root = whisperx_root(app)?;
+    if root.exists() {
+        tokio::task::spawn_blocking(move || fs::remove_dir_all(&root))
+            .await
+            .map_err(|e| format!("Uninstall task failed: {e}"))?
+            .map_err(|e| {
+                format!(
+                    "Failed to remove WhisperX add-in folder (is it currently running?): {e}"
+                )
+            })?;
+    }
+    get_whisperx_status(app)
 }

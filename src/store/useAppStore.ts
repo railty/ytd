@@ -81,6 +81,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   powershellTimeoutSecs: 300,
   maxToolRounds: 20,
   dependencies: [],
+  hfToken: "",
 };
 
 function applyThemeClass(theme: ThemeMode) {
@@ -123,7 +124,7 @@ interface AppState {
   toggleTheme: () => Promise<void>;
   selectConversation: (id: string) => Promise<void>;
   createNewChat: () => Promise<void>;
-  deleteConversation: (id: string) => Promise<void>;
+  deleteConversation: (id: string, deleteFiles?: boolean) => Promise<void>;
   undoToMessage: (messageId: string, restoreText: string) => Promise<void>;
   sendMessage: (prompt: string) => Promise<void>;
   respondToApproval: (
@@ -217,12 +218,22 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setChatDraft: (draft) => set({ chatDraft: draft }),
 
-  askAiAboutFile: (file) =>
+  askAiAboutFile: (file) => {
+    const state = get();
+    const activeConv = state.conversations.find(
+      (c) => c.id === state.activeConversationId,
+    );
+    const activePrefix = activeConv ? `chats/${activeConv.folderName}/` : null;
+    const refPath =
+      activePrefix && file.relativePath.startsWith(activePrefix)
+        ? file.relativePath.slice(activePrefix.length)
+        : `workspace:/${file.relativePath}`;
     set({
       view: "chat",
-      chatDraft: `Regarding \`${file.relativePath}\`: `,
+      chatDraft: `Regarding \`${refPath}\`: `,
       error: null,
-    }),
+    });
+  },
 
   saveSettings: async (next) => {
     const normalized: AppSettings = {
@@ -278,12 +289,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  deleteConversation: async (id) => {
+  deleteConversation: async (id, deleteFiles = false) => {
     if (get().isStreaming && get().activeConversationId === id) {
       await api.stopGeneration().catch(() => {});
     }
     try {
-      await api.deleteConversation(id);
+      await api.deleteConversation(id, deleteFiles);
       const remaining = get().conversations.filter((c) => c.id !== id);
       const wasActive = get().activeConversationId === id;
 

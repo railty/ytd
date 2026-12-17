@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -17,6 +17,7 @@ import type { WorkspaceEntry } from "../types";
 import { ResizableSidebar } from "./ResizableSidebar";
 
 type FilterMode = "all" | "media";
+type ScopeMode = "chat" | "workspace";
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -66,8 +67,25 @@ function EntryIcon({
 
 export function MediaSidebar() {
   const workspacePath = useAppStore((s) => s.settings.workspacePath);
+  const conversations = useAppStore((s) => s.conversations);
+  const activeConversationId = useAppStore((s) => s.activeConversationId);
+  const isStreaming = useAppStore((s) => s.isStreaming);
   const selectedMediaFile = useAppStore((s) => s.selectedMediaFile);
   const setSelectedMediaFile = useAppStore((s) => s.setSelectedMediaFile);
+
+  const activeConv = useMemo(
+    () => conversations.find((c) => c.id === activeConversationId) ?? null,
+    [conversations, activeConversationId],
+  );
+  const convTitleByFolder = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const conv of conversations) {
+      if (conv.folderName) {
+        map.set(conv.folderName, conv.title);
+      }
+    }
+    return map;
+  }, [conversations]);
 
   const [workspaceRoot, setWorkspaceRoot] = useState<string>("");
   const [childrenByPath, setChildrenByPath] = useState<
@@ -77,6 +95,14 @@ export function MediaSidebar() {
   const [loadingPaths, setLoadingPaths] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
   const [filterMode, setFilterMode] = useState<FilterMode>("all");
+  const [scopeMode, setScopeMode] = useState<ScopeMode>("chat");
+
+  const effectiveScope: ScopeMode =
+    scopeMode === "chat" && activeConv ? "chat" : "workspace";
+  const rootRelPath =
+    effectiveScope === "chat" && activeConv
+      ? `chats/${activeConv.folderName}`
+      : "";
 
   const loadDirectory = useCallback(async (relPath: string) => {
     setLoadingPaths((prev) => ({ ...prev, [relPath]: true }));
@@ -101,17 +127,25 @@ export function MediaSidebar() {
 
   const refreshAll = useCallback(async () => {
     const openPaths = [
-      "",
+      rootRelPath,
       ...Object.keys(expandedDirs).filter((p) => expandedDirs[p]),
     ];
     await Promise.all(openPaths.map((p) => loadDirectory(p)));
-  }, [expandedDirs, loadDirectory]);
+  }, [expandedDirs, loadDirectory, rootRelPath]);
 
   useEffect(() => {
     setExpandedDirs({});
     setChildrenByPath({});
-    void loadDirectory("");
-  }, [workspacePath, loadDirectory]);
+    void loadDirectory(rootRelPath);
+  }, [workspacePath, rootRelPath, loadDirectory]);
+
+  const wasStreamingRef = useRef(isStreaming);
+  useEffect(() => {
+    if (wasStreamingRef.current && !isStreaming) {
+      void refreshAll();
+    }
+    wasStreamingRef.current = isStreaming;
+  }, [isStreaming, refreshAll]);
 
   const toggleDirectory = async (entry: WorkspaceEntry) => {
     const rel = entry.relativePath;
@@ -141,9 +175,13 @@ export function MediaSidebar() {
       if (depth === 0) {
         return (
           <div className="px-3 py-8 text-center text-xs text-zinc-400 dark:text-zinc-500">
-            {filterMode === "media"
-              ? "No media files found in this workspace."
-              : "Workspace folder is empty."}
+            {effectiveScope === "chat"
+              ? filterMode === "media"
+                ? "No media files in this chat yet."
+                : "No files in this chat yet."
+              : filterMode === "media"
+                ? "No media files found in this workspace."
+                : "Workspace folder is empty."}
           </div>
         );
       }
@@ -165,6 +203,14 @@ export function MediaSidebar() {
           const isSelected =
             !entry.isDir &&
             selectedMediaFile?.absolutePath === entry.absolutePath;
+          const chatTitle =
+            entry.isDir && parentRelPath === "chats"
+              ? convTitleByFolder.get(entry.name)
+              : undefined;
+          const displayName = chatTitle || entry.name;
+          const tooltipText = chatTitle
+            ? `${chatTitle} (${entry.relativePath})`
+            : entry.relativePath;
 
           return (
             <li key={entry.relativePath}>
@@ -178,7 +224,7 @@ export function MediaSidebar() {
                   }
                 }}
                 style={{ paddingLeft: `${depth * 14 + 8}px` }}
-                title={entry.relativePath}
+                title={tooltipText}
                 className={`group flex w-full items-center gap-1.5 rounded-lg py-1.5 pr-2 text-left text-sm transition-colors ${
                   isSelected
                     ? "bg-white text-zinc-900 shadow-xs ring-1 ring-zinc-200/80 dark:bg-zinc-800 dark:text-zinc-100 dark:ring-zinc-700/80"
@@ -200,7 +246,7 @@ export function MediaSidebar() {
                 <EntryIcon entry={entry} expanded={isExpanded} />
 
                 <span className="min-w-0 flex-1 truncate text-[13px] font-medium">
-                  {entry.name}
+                  {displayName}
                 </span>
 
                 {!entry.isDir && (
@@ -220,7 +266,11 @@ export function MediaSidebar() {
     );
   };
 
-  const isRootLoading = Boolean(loadingPaths[""]);
+  const isRootLoading = Boolean(loadingPaths[rootRelPath]);
+  const headerSubpath =
+    effectiveScope === "chat" && activeConv
+      ? activeConv.title
+      : workspaceRoot;
 
   return (
     <ResizableSidebar>
@@ -228,14 +278,18 @@ export function MediaSidebar() {
       <div className="flex items-center justify-between gap-2 px-3 pt-3 pb-2">
         <div className="min-w-0">
           <div className="text-[11px] font-semibold tracking-wider text-zinc-400 uppercase dark:text-zinc-500">
-            Workspace Explorer
+            {effectiveScope === "chat" ? "Chat Files" : "Workspace Explorer"}
           </div>
-          {workspaceRoot && (
+          {headerSubpath && (
             <div
-              title={workspaceRoot}
+              title={
+                effectiveScope === "chat" && activeConv
+                  ? `${workspaceRoot}\\chats\\${activeConv.folderName}`
+                  : workspaceRoot
+              }
               className="mt-0.5 truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400"
             >
-              {workspaceRoot}
+              {headerSubpath}
             </div>
           )}
         </div>
@@ -244,7 +298,7 @@ export function MediaSidebar() {
           <button
             type="button"
             onClick={() => void refreshAll()}
-            title="Refresh workspace files"
+            title="Refresh files"
             className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
           >
             <RefreshCw
@@ -253,14 +307,54 @@ export function MediaSidebar() {
           </button>
           <button
             type="button"
-            onClick={() => void api.openWorkspace(workspacePath)}
-            title="Open workspace in Explorer"
+            onClick={() => {
+              if (effectiveScope === "chat" && activeConv) {
+                void api.openConversationFolder(activeConv.id);
+              } else {
+                void api.openWorkspace(workspacePath);
+              }
+            }}
+            title={
+              effectiveScope === "chat" && activeConv
+                ? "Open this chat's folder in Explorer"
+                : "Open workspace in Explorer"
+            }
             className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
           >
             <FolderOpen className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
+
+      {/* Scope pills (This Chat / All Workspace) */}
+      {activeConv && (
+        <div className="px-3 pb-1.5">
+          <div className="grid grid-cols-2 rounded-lg bg-zinc-200/70 p-0.5 text-xs dark:bg-zinc-800/80">
+            <button
+              type="button"
+              onClick={() => setScopeMode("chat")}
+              className={`rounded-md py-1 font-medium transition-colors ${
+                effectiveScope === "chat"
+                  ? "bg-white text-zinc-900 shadow-xs dark:bg-zinc-700 dark:text-zinc-100"
+                  : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+              }`}
+            >
+              This Chat
+            </button>
+            <button
+              type="button"
+              onClick={() => setScopeMode("workspace")}
+              className={`rounded-md py-1 font-medium transition-colors ${
+                effectiveScope === "workspace"
+                  ? "bg-white text-zinc-900 shadow-xs dark:bg-zinc-700 dark:text-zinc-100"
+                  : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+              }`}
+            >
+              All Workspace
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Filter pills */}
       <div className="px-3 pb-2">
@@ -298,13 +392,13 @@ export function MediaSidebar() {
 
       {/* File tree */}
       <div className="flex-1 overflow-y-auto px-2 pb-3">
-        {isRootLoading && !childrenByPath[""] ? (
+        {isRootLoading && !childrenByPath[rootRelPath] ? (
           <div className="flex items-center justify-center gap-2 py-8 text-xs text-zinc-400">
             <Loader2 className="h-4 w-4 animate-spin" />
-            Loading workspace…
+            Loading files…
           </div>
         ) : (
-          renderTree("", 0)
+          renderTree(rootRelPath, 0)
         )}
       </div>
     </ResizableSidebar>

@@ -15,12 +15,16 @@ import soundfile as sf
 import torch
 
 
+SPEAKER_TAG_RE = re.compile(r"^\s*\[([A-Za-z0-9_\- ]{1,32})\]\s*")
+
+
 @dataclass
 class SrtItem:
     index: int
     start: float
     end: float
     text: str
+    speaker: str | None = None
 
 
 def resolve_path(p: str | None) -> str | None:
@@ -54,8 +58,13 @@ def parse_srt(path: str) -> list[SrtItem]:
         start = parse_ts(m.group(1))
         end = parse_ts(m.group(2))
         text = " ".join(lines[2:]).strip()
+        speaker = None
+        sm = SPEAKER_TAG_RE.match(text)
+        if sm:
+            speaker = sm.group(1).strip()
+            text = text[sm.end() :].strip()
         if text:
-            items.append(SrtItem(idx, start, end, text))
+            items.append(SrtItem(idx, start, end, text, speaker=speaker))
     return items
 
 
@@ -143,6 +152,11 @@ def main() -> None:
     parser.add_argument(
         "--control", "-c", default=None, help="Optional voice/style control instruction"
     )
+    parser.add_argument(
+        "--speaker-map",
+        default=None,
+        help="Path to speakers.json mapping [SPEAKER_XX] tags to per-speaker reference/prompt audio",
+    )
     parser.add_argument("--limit", type=int, default=None, help="Only process first N entries")
     parser.add_argument(
         "--max-seconds",
@@ -190,6 +204,55 @@ def main() -> None:
         parser.error("--prompt-audio requires --prompt-text")
     if prompt_audio and not ref_audio:
         ref_audio = prompt_audio
+
+    speaker_voices: dict[str, dict] = {}
+    default_speaker_key: str | None = None
+    if args.speaker_map:
+        smap_path = resolve_path(args.speaker_map)
+        assert smap_path
+        smap_dir = os.path.dirname(smap_path)
+        with open(smap_path, "r", encoding="utf-8-sig") as sf_in:
+            raw_map = json.load(sf_in)
+        if isinstance(raw_map, dict) and "speakers" in raw_map and isinstance(raw_map["speakers"], dict):
+            default_speaker_key = raw_map.get("default_speaker")
+            entries = raw_map["speakers"]
+        elif isinstance(raw_map, dict):
+            entries = raw_map
+        else:
+            raise SystemExit("ERROR: --speaker-map must be a JSON object.")
+
+        def resolve_voice_path(vp: str | None) -> str | None:
+            if not vp:
+                return None
+            if os.path.isabs(vp):
+                return vp
+            cand_cwd = os.path.abspath(vp)
+            if os.path.exists(cand_cwd):
+                return cand_cwd
+            return os.path.abspath(os.path.join(smap_dir, vp))
+
+        for spk_key, cfg in entries.items():
+            if not isinstance(cfg, dict):
+                continue
+            sp_ref = resolve_voice_path(cfg.get("reference_audio"))
+            sp_prompt = resolve_voice_path(cfg.get("prompt_audio"))
+            sp_prompt_text = (cfg.get("prompt_text") or "").strip() or None
+            if sp_prompt and not sp_prompt_text:
+                sp_prompt = None
+            if sp_prompt and not sp_ref:
+                sp_ref = sp_prompt
+            speaker_voices[spk_key] = {
+                "reference_audio": sp_ref,
+                "prompt_audio": sp_prompt,
+                "prompt_text": sp_prompt_text,
+                "control": (cfg.get("control") or "").strip() or None,
+            }
+        if not default_speaker_key and speaker_voices:
+            default_speaker_key = next(iter(speaker_voices.keys()))
+        print(
+            f"Loaded multi-speaker voice map ({len(speaker_voices)} speakers: {', '.join(speaker_voices.keys())})",
+            flush=True,
+        )
 
     items = parse_srt(srt_path)
     items = [it for it in items if it.index >= args.start_index]
@@ -252,9 +315,25 @@ def main() -> None:
             if torch.cuda.is_available():
                 torch.cuda.manual_seed_all(args.seed)
 
+        spk_cfg = None
+        if speaker_voices:
+            if item.speaker and item.speaker in speaker_voices:
+                spk_cfg = speaker_voices[item.speaker]
+            elif default_speaker_key and default_speaker_key in speaker_voices:
+                spk_cfg = speaker_voices[default_speaker_key]
+
+        line_ref = (spk_cfg["reference_audio"] if spk_cfg else None) or ref_audio
+        line_prompt = (spk_cfg["prompt_audio"] if spk_cfg else None) or (
+            None if spk_cfg else prompt_audio
+        )
+        line_prompt_text = (spk_cfg["prompt_text"] if spk_cfg else None) or (
+            None if spk_cfg else args.prompt_text
+        )
+        line_control = (spk_cfg["control"] if spk_cfg else None) or args.control
+
         text = item.text
-        if args.control and not text.startswith("("):
-            text = f"({args.control}){text}"
+        if line_control and not text.startswith("("):
+            text = f"({line_control}){text}"
 
         gen_kwargs = dict(
             text=text,
@@ -263,11 +342,11 @@ def main() -> None:
             normalize=args.normalize,
             denoise=args.denoise,
         )
-        if ref_audio:
-            gen_kwargs["reference_wav_path"] = ref_audio
-        if prompt_audio:
-            gen_kwargs["prompt_wav_path"] = prompt_audio
-            gen_kwargs["prompt_text"] = args.prompt_text
+        if line_ref:
+            gen_kwargs["reference_wav_path"] = line_ref
+        if line_prompt and line_prompt_text:
+            gen_kwargs["prompt_wav_path"] = line_prompt
+            gen_kwargs["prompt_text"] = line_prompt_text
 
         wav = model.generate(**gen_kwargs).astype(np.float32)
         wav = trim_silence(wav, sr)
@@ -288,8 +367,9 @@ def main() -> None:
             sf.write(os.path.join(lines_dir, f"{item.index:04d}.wav"), wav, sr)
 
         rendered.append((item, wav, raw_dur, tempo))
+        spk_label = f" [{item.speaker}]" if item.speaker else ""
         print(
-            f"[{item.index:04d}] {item.start:6.2f}s->{item.end:6.2f}s (avail {avail:4.2f}s) | "
+            f"[{item.index:04d}]{spk_label} {item.start:6.2f}s->{item.end:6.2f}s (avail {avail:4.2f}s) | "
             f"raw {raw_dur:4.2f}s | tempo {tempo:.2f}x | final {final_dur:4.2f}s | {item.text}",
             flush=True,
         )

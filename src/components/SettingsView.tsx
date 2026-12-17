@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -10,11 +11,14 @@ import {
   ChevronRight,
   Cpu,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   FolderOpen,
   FolderSearch,
+  HelpCircle,
   Loader2,
+  Mic,
   Moon,
   Package,
   Puzzle,
@@ -28,6 +32,7 @@ import {
   Trash2,
   Volume2,
   Wrench,
+  X,
   XCircle,
   Zap,
 } from "lucide-react";
@@ -41,6 +46,7 @@ import type {
   GpuInfo,
   PowerShellApprovalMode,
   VoxCpmStatus,
+  WhisperXStatus,
 } from "../types";
 
 const ENDPOINT_PRESETS = [
@@ -204,6 +210,26 @@ export function SettingsView() {
     ok: boolean;
     message: string;
   } | null>(null);
+  const [whisperxStatus, setWhisperxStatus] = useState<WhisperXStatus | null>(
+    null,
+  );
+  const [selectedWhisperxModel, setSelectedWhisperxModel] =
+    useState<string>("large-v3");
+  const [showHfToken, setShowHfToken] = useState(false);
+  const [hfHelpOpen, setHfHelpOpen] = useState(false);
+  const [whisperxInstalling, setWhisperxInstalling] = useState(false);
+  const [whisperxUninstalling, setWhisperxUninstalling] = useState(false);
+  const [whisperxProgressText, setWhisperxProgressText] = useState<
+    string | null
+  >(null);
+  const [whisperxProgressPct, setWhisperxProgressPct] = useState<number | null>(
+    null,
+  );
+  const [whisperxLogLine, setWhisperxLogLine] = useState<string | null>(null);
+  const [whisperxNotice, setWhisperxNotice] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [queryingModels, setQueryingModels] = useState(false);
   const [modelQueryNotice, setModelQueryNotice] = useState<{
@@ -250,6 +276,7 @@ export function SettingsView() {
       if (e.key === "Escape") {
         setModelDropdownOpen(false);
         setModelFilterActive(false);
+        setHfHelpOpen(false);
       }
     }
     document.addEventListener("mousedown", handleClickOutside);
@@ -263,13 +290,18 @@ export function SettingsView() {
   const refreshGpuAndAddins = async () => {
     setCheckingGpu(true);
     try {
-      const [gpu, vox] = await Promise.all([
+      const [gpu, vox, wx] = await Promise.all([
         api.checkGpuCapability(),
         api.getVoxCpmStatus(),
+        api.getWhisperXStatus(),
       ]);
       setGpuInfo(gpu);
       setVoxcpmStatus(vox);
       setSelectedVoxcpmModel(vox.modelId || gpu.recommendedModel);
+      setWhisperxStatus(wx);
+      if (wx.modelId) {
+        setSelectedWhisperxModel(wx.modelId);
+      }
     } catch {
       // ignore initial probe error
     } finally {
@@ -337,6 +369,72 @@ export function SettingsView() {
       });
     } finally {
       setVoxcpmUninstalling(false);
+    }
+  };
+
+  const handleInstallWhisperX = async () => {
+    setWhisperxInstalling(true);
+    setWhisperxNotice(null);
+    setWhisperxProgressText("Preparing WhisperX installation…");
+    setWhisperxProgressPct(5);
+    setWhisperxLogLine(null);
+    try {
+      const trimmedToken = (form.hfToken || "").trim();
+      if (trimmedToken !== (settings.hfToken || "").trim()) {
+        const nextSettings = { ...form, hfToken: trimmedToken };
+        await saveSettings(nextSettings);
+      }
+      const status = await api.installWhisperX(
+        selectedWhisperxModel,
+        trimmedToken || null,
+        (evt) => {
+          if (evt.event === "stage") {
+            setWhisperxProgressText(evt.data.message);
+            if (evt.data.percent !== null) {
+              setWhisperxProgressPct(evt.data.percent);
+            }
+          } else if (evt.event === "log") {
+            setWhisperxLogLine(evt.data.line);
+          }
+        },
+      );
+      setWhisperxStatus(status);
+      setWhisperxNotice({
+        ok: true,
+        message: trimmedToken
+          ? `WhisperX (${status.modelId || selectedWhisperxModel}) & PyAnnote diarization are installed and ready!`
+          : `WhisperX (${status.modelId || selectedWhisperxModel}) is installed! Add a Hugging Face token above to enable PyAnnote speaker diarization.`,
+      });
+    } catch (err) {
+      setWhisperxNotice({
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setWhisperxInstalling(false);
+      setWhisperxProgressText(null);
+      setWhisperxProgressPct(null);
+      setWhisperxLogLine(null);
+    }
+  };
+
+  const handleUninstallWhisperX = async () => {
+    setWhisperxUninstalling(true);
+    setWhisperxNotice(null);
+    try {
+      const status = await api.uninstallWhisperX();
+      setWhisperxStatus(status);
+      setWhisperxNotice({
+        ok: true,
+        message: "WhisperX add-in and cached models were removed.",
+      });
+    } catch (err) {
+      setWhisperxNotice({
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setWhisperxUninstalling(false);
     }
   };
 
@@ -518,13 +616,19 @@ export function SettingsView() {
       : `${depsStatus.installed}/${depsStatus.total} installed`
     : undefined;
 
-  const addinsBadge = voxcpmStatus?.installed
-    ? "VoxCPM ready"
-    : gpuInfo
-      ? gpuInfo.meetsMinimum
-        ? "GPU ready"
-        : "GPU unsupported"
-      : undefined;
+  const installedAddins = [
+    voxcpmStatus?.installed ? "VoxCPM" : null,
+    whisperxStatus?.installed ? "WhisperX" : null,
+  ].filter(Boolean) as string[];
+
+  const addinsBadge =
+    installedAddins.length > 0
+      ? `${installedAddins.join(" + ")} ready`
+      : gpuInfo
+        ? gpuInfo.meetsMinimum
+          ? "GPU ready"
+          : "GPU unsupported"
+        : undefined;
 
   const updatesBadge =
     updateStatus === "available" && availableVersion
@@ -1224,7 +1328,7 @@ export function SettingsView() {
           {/* 5. Add-ins */}
           <SettingsSection
             title="Add-ins"
-            subtitle="Optional local AI add-ins (VoxCPM text-to-speech)"
+            subtitle="Optional local AI add-ins (VoxCPM TTS & WhisperX speaker diarization)"
             badge={addinsBadge}
             icon={<Puzzle className="h-4 w-4" />}
             open={openSections.addins}
@@ -1457,6 +1561,218 @@ export function SettingsView() {
                   </div>
                 )}
               </div>
+
+              {/* WhisperX + PyAnnote Transcription & Diarization Card */}
+              <div className="rounded-xl border border-zinc-200 bg-white/70 p-4 dark:border-zinc-800 dark:bg-zinc-950/50">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Mic className="h-4 w-4 text-indigo-500" />
+                      <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                        WhisperX Transcription &amp; Speaker Diarization
+                      </h3>
+                      {whisperxStatus?.installed && (
+                        <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                          Installed ({whisperxStatus.modelId})
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                      Generate word-accurate SRT transcripts with speaker labels
+                      ([SPEAKER_00], [SPEAKER_01], …) for multi-person video
+                      dubbing using faster-whisper + PyAnnote 3.1 locally on
+                      GPU.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Whisper Model Selector */}
+                <div className="mt-3">
+                  <label
+                    htmlFor="whisperx-model"
+                    className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
+                  >
+                    Whisper Model
+                  </label>
+                  <select
+                    id="whisperx-model"
+                    disabled={whisperxInstalling || whisperxUninstalling}
+                    value={selectedWhisperxModel}
+                    onChange={(e) => setSelectedWhisperxModel(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  >
+                    <option value="large-v3">
+                      large-v3 (~3 GB — highest accuracy, recommended for best
+                      quality)
+                    </option>
+                    <option value="large-v3-turbo">
+                      large-v3-turbo (~1.6 GB — faster, high accuracy)
+                    </option>
+                    <option value="medium">
+                      medium (~1.5 GB — balanced speed &amp; accuracy)
+                    </option>
+                  </select>
+                </div>
+
+                {/* Hugging Face Token (for PyAnnote 3.1 diarization) */}
+                <div className="mt-3">
+                  <div className="flex items-center gap-1.5">
+                    <label
+                      htmlFor="hf-token"
+                      className="text-xs font-medium text-zinc-700 dark:text-zinc-300"
+                    >
+                      Hugging Face Access Token (required for PyAnnote 3.1
+                      speaker diarization)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setHfHelpOpen(true)}
+                      className="inline-flex items-center justify-center rounded-full p-0.5 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-indigo-600 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-indigo-400"
+                      title="How to get a free Hugging Face token"
+                      aria-label="How to get a free Hugging Face token"
+                    >
+                      <HelpCircle className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <div className="relative mt-1">
+                    <input
+                      id="hf-token"
+                      type={showHfToken ? "text" : "password"}
+                      disabled={whisperxInstalling || whisperxUninstalling}
+                      value={form.hfToken || ""}
+                      onChange={(e) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          hfToken: e.target.value,
+                        }))
+                      }
+                      placeholder="hf_..."
+                      className="w-full rounded-xl border border-zinc-300 bg-white py-2 pr-10 pl-3 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowHfToken((v) => !v)}
+                      className="absolute top-1/2 right-2.5 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
+                      title={showHfToken ? "Hide token" : "Show token"}
+                    >
+                      {showHfToken ? (
+                        <EyeOff className="h-3.5 w-3.5" />
+                      ) : (
+                        <Eye className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
+                  <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                    Free Hugging Face account required. Accept the license terms
+                    on{" "}
+                    <span className="font-mono text-zinc-700 dark:text-zinc-300">
+                      pyannote/speaker-diarization-3.1
+                    </span>{" "}
+                    and{" "}
+                    <span className="font-mono text-zinc-700 dark:text-zinc-300">
+                      pyannote/segmentation-3.0
+                    </span>
+                    , then paste a Read token here.
+                  </p>
+                </div>
+
+                {/* Actions */}
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={
+                      !gpuInfo?.meetsMinimum ||
+                      whisperxInstalling ||
+                      whisperxUninstalling
+                    }
+                    onClick={() => void handleInstallWhisperX()}
+                    className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-medium text-white shadow-xs transition-colors hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {whisperxInstalling ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" />
+                    )}
+                    {whisperxInstalling
+                      ? "Installing WhisperX…"
+                      : whisperxStatus?.installed
+                        ? "Update / Switch Model"
+                        : "Install WhisperX"}
+                  </button>
+
+                  {whisperxStatus?.installed && (
+                    <button
+                      type="button"
+                      disabled={whisperxInstalling || whisperxUninstalling}
+                      onClick={() => void handleUninstallWhisperX()}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-medium text-red-700 transition-colors hover:bg-red-100 disabled:opacity-50 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300 dark:hover:bg-red-500/20"
+                    >
+                      {whisperxUninstalling ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" />
+                      )}
+                      {whisperxUninstalling ? "Removing…" : "Remove Add-in"}
+                    </button>
+                  )}
+
+                  {gpuInfo && !gpuInfo.meetsMinimum && (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-amber-600 dark:text-amber-400">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      Requires NVIDIA GPU with 8 GB+ VRAM &amp; CUDA 12.x driver
+                    </span>
+                  )}
+                </div>
+
+                {/* Live Install Progress */}
+                {whisperxInstalling && whisperxProgressText && (
+                  <div className="mt-3 space-y-1.5">
+                    <div className="flex justify-between text-xs text-zinc-600 dark:text-zinc-300">
+                      <span>{whisperxProgressText}</span>
+                      {whisperxProgressPct !== null && (
+                        <span className="font-mono">
+                          {whisperxProgressPct}%
+                        </span>
+                      )}
+                    </div>
+                    {whisperxProgressPct !== null && (
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+                        <div
+                          className="h-full bg-indigo-600 transition-all"
+                          style={{ width: `${whisperxProgressPct}%` }}
+                        />
+                      </div>
+                    )}
+                    {whisperxLogLine && (
+                      <p className="truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {whisperxLogLine}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* Result Notice */}
+                {whisperxNotice &&
+                  !whisperxInstalling &&
+                  !whisperxUninstalling && (
+                    <div
+                      className={`mt-3 flex items-start gap-2 rounded-xl border px-3 py-2 text-xs ${
+                        whisperxNotice.ok
+                          ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+                          : "border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
+                      }`}
+                    >
+                      {whisperxNotice.ok ? (
+                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                      ) : (
+                        <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                      )}
+                      <span className="whitespace-pre-wrap break-words">
+                        {whisperxNotice.message}
+                      </span>
+                    </div>
+                  )}
+              </div>
             </div>
           </SettingsSection>
 
@@ -1553,6 +1869,159 @@ export function SettingsView() {
           </SettingsSection>
         </div>
       </div>
+
+      {/* Hugging Face Token Setup Help Modal */}
+      {hfHelpOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          onClick={() => setHfHelpOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-5 shadow-xl dark:border-zinc-800 dark:bg-zinc-900"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <HelpCircle className="h-4 w-4 shrink-0 text-indigo-500" />
+                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  How to Set Up a Hugging Face Token
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHfHelpOpen(false)}
+                className="rounded-lg p-1 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-600 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                aria-label="Close"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="mt-2 text-xs text-zinc-600 dark:text-zinc-300">
+              PyAnnote 3.1 speaker diarization uses gated models on Hugging
+              Face. A free Hugging Face account is all you need — follow these 3
+              quick steps once:
+            </p>
+
+            <ol className="mt-3 space-y-2.5 text-xs text-zinc-700 dark:text-zinc-300">
+              <li className="flex gap-2">
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-indigo-500/15 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                  1
+                </span>
+                <div>
+                  <span className="font-medium text-zinc-900 dark:text-zinc-100">
+                    Sign in or create a free Hugging Face account:
+                  </span>
+                  <div className="mt-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void openUrl("https://huggingface.co/join").catch(() =>
+                          window.open("https://huggingface.co/join", "_blank"),
+                        )
+                      }
+                      className="inline-flex items-center gap-1 font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                    >
+                      huggingface.co/join
+                      <ExternalLink className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+              </li>
+
+              <li className="flex gap-2">
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-indigo-500/15 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                  2
+                </span>
+                <div>
+                  <span className="font-medium text-zinc-900 dark:text-zinc-100">
+                    Accept the license terms on BOTH PyAnnote model pages:
+                  </span>
+                  <div className="mt-1 flex flex-col items-start gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void openUrl(
+                          "https://huggingface.co/pyannote/speaker-diarization-3.1",
+                        ).catch(() =>
+                          window.open(
+                            "https://huggingface.co/pyannote/speaker-diarization-3.1",
+                            "_blank",
+                          ),
+                        )
+                      }
+                      className="inline-flex items-center gap-1 font-mono text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                    >
+                      pyannote/speaker-diarization-3.1
+                      <ExternalLink className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void openUrl(
+                          "https://huggingface.co/pyannote/segmentation-3.0",
+                        ).catch(() =>
+                          window.open(
+                            "https://huggingface.co/pyannote/segmentation-3.0",
+                            "_blank",
+                          ),
+                        )
+                      }
+                      className="inline-flex items-center gap-1 font-mono text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                    >
+                      pyannote/segmentation-3.0
+                      <ExternalLink className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+              </li>
+
+              <li className="flex gap-2">
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-indigo-500/15 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                  3
+                </span>
+                <div>
+                  <span className="font-medium text-zinc-900 dark:text-zinc-100">
+                    Create a <span className="font-mono">Read</span> access
+                    token
+                  </span>{" "}
+                  and paste it (<span className="font-mono">hf_…</span>) into
+                  the token field:
+                  <div className="mt-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void openUrl(
+                          "https://huggingface.co/settings/tokens",
+                        ).catch(() =>
+                          window.open(
+                            "https://huggingface.co/settings/tokens",
+                            "_blank",
+                          ),
+                        )
+                      }
+                      className="inline-flex items-center gap-1 font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                    >
+                      Open Hugging Face Access Tokens
+                      <ExternalLink className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+              </li>
+            </ol>
+
+            <div className="mt-4 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setHfHelpOpen(false)}
+                className="rounded-xl bg-indigo-600 px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-indigo-500"
+              >
+                Got it
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

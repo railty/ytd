@@ -61,6 +61,17 @@ export interface VoxCpmStatus {
   modelsDir: string;
 }
 
+export interface WhisperXStatus {
+  installed: boolean;
+  uvInstalled: boolean;
+  venvInstalled: boolean;
+  modelId: string | null;
+  cudaIndex: string | null;
+  installedAt: string | null;
+  venvDir: string;
+  modelsDir: string;
+}
+
 export type AddinInstallEvent =
   | {
       event: "stage";
@@ -84,6 +95,7 @@ export interface AppSettings {
   powershellTimeoutSecs: number;
   maxToolRounds: number;
   dependencies: DependencySpec[];
+  hfToken: string;
 }
 
 export interface WorkspaceEntry {
@@ -105,6 +117,7 @@ export interface WorkspaceListing {
 export interface Conversation {
   id: string;
   title: string;
+  folderName: string;
   createdAt: string;
   updatedAt: string;
 }

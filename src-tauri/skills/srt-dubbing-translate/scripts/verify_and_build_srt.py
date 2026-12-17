@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 SMALL_KANA = set("ゃゅょぁぃぅぇぉャュョァィゥェォ")
+SPEAKER_TAG_RE = re.compile(r"^\s*\[([A-Za-z0-9_\- ]{1,32})\]\s*")
 
 # Language pacing thresholds: (unit_name, max_fast_rate, min_slow_rate)
 THRESHOLDS = {
@@ -87,16 +88,20 @@ def main():
 
     for s in segments:
         sid = s["id"]
-        txt = trans[sid]
-        units = est_spoken_units(txt, lang)
+        raw_txt = trans[sid]
+        # Strip any accidental speaker prefix before measuring spoken rate
+        spoken_txt = SPEAKER_TAG_RE.sub("", raw_txt).strip()
+        units = est_spoken_units(spoken_txt, lang)
         dur = max(0.3, float(s["dur"]))
         rate = units / dur
         rates.append(rate)
         if rate > fast_thresh:
-            too_fast.append((sid, dur, round(units, 1), round(rate, 2), txt))
+            too_fast.append((sid, dur, round(units, 1), round(rate, 2), spoken_txt))
         elif rate < slow_thresh and dur >= 1.5:
-            too_slow.append((sid, dur, round(units, 1), round(rate, 2), txt))
-        srt_blocks.append(f"{sid}\n{s['start']} --> {s['end']}\n{txt}\n")
+            too_slow.append((sid, dur, round(units, 1), round(rate, 2), spoken_txt))
+        speaker = s.get("speaker")
+        out_txt = f"[{speaker}] {spoken_txt}" if speaker else spoken_txt
+        srt_blocks.append(f"{sid}\n{s['start']} --> {s['end']}\n{out_txt}\n")
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
