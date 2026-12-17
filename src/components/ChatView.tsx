@@ -7,6 +7,9 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
+  Film,
+  Languages,
   Loader2,
   Send,
   Settings,
@@ -16,12 +19,16 @@ import {
   Terminal,
   Undo2,
   User,
+  Volume2,
   Wrench,
   X,
   XCircle,
 } from "lucide-react";
 import { useAppStore } from "../store/useAppStore";
-import { STARTER_PROMPTS } from "../starterPrompts";
+import {
+  STARTER_PROMPT_GROUPS,
+  type StarterPromptGroupId,
+} from "../starterPrompts";
 import type { ToolActivity } from "../types";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 
@@ -351,6 +358,33 @@ export function ChatView() {
   const clearError = useAppStore((s) => s.clearError);
   const setView = useAppStore((s) => s.setView);
 
+  const [openPromptGroups, setOpenPromptGroups] = useState<
+    Record<StarterPromptGroupId, boolean>
+  >(() => {
+    const initial = {} as Record<StarterPromptGroupId, boolean>;
+    for (const g of STARTER_PROMPT_GROUPS) {
+      initial[g.id] = g.defaultOpen;
+    }
+    return initial;
+  });
+
+  const togglePromptGroup = (id: StarterPromptGroupId) => {
+    setOpenPromptGroups((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const renderGroupIcon = (id: StarterPromptGroupId) => {
+    switch (id) {
+      case "ytdlp":
+        return <Download className="h-4 w-4" />;
+      case "ffmpeg":
+        return <Film className="h-4 w-4" />;
+      case "voxcpm":
+        return <Volume2 className="h-4 w-4" />;
+      case "dubbing":
+        return <Languages className="h-4 w-4" />;
+    }
+  };
+
   const focusInput = () => {
     const el = textareaRef.current;
     if (!el || el.disabled) return;
@@ -483,33 +517,91 @@ export function ChatView() {
                 </button>
               )}
 
-              <div className="mt-8 grid w-full max-w-2xl grid-cols-1 gap-2.5 sm:grid-cols-2">
-                {STARTER_PROMPTS.map((item) => (
-                  <button
-                    key={item.label}
-                    type="button"
-                    onClick={() => {
-                      if ("fill" in item) {
-                        setInput(item.fill);
-                        requestAnimationFrame(() => {
-                          const el = textareaRef.current;
-                          if (el) {
-                            el.focus();
-                            el.setSelectionRange(
-                              el.value.length,
-                              el.value.length,
+              <div className="mt-7 flex w-full max-w-2xl flex-col gap-2.5 text-left">
+                {STARTER_PROMPT_GROUPS.map((group) => {
+                  const isOpen = openPromptGroups[group.id];
+                  return (
+                    <div
+                      key={group.id}
+                      className="overflow-hidden rounded-2xl border border-zinc-200 bg-zinc-50/70 dark:border-zinc-800 dark:bg-zinc-900/50"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => togglePromptGroup(group.id)}
+                        aria-expanded={isOpen}
+                        className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-zinc-100/80 dark:hover:bg-zinc-800/60"
+                      >
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400">
+                          {renderGroupIcon(group.id)}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                            {group.title}
+                          </div>
+                          <div className="truncate text-xs text-zinc-500 dark:text-zinc-400">
+                            {group.subtitle}
+                          </div>
+                        </div>
+                        <span className="rounded-full border border-zinc-200 bg-white px-2 py-0.5 text-[11px] font-medium text-zinc-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400">
+                          {group.prompts.length}
+                        </span>
+                        {isOpen ? (
+                          <ChevronDown className="h-4 w-4 shrink-0 text-zinc-400" />
+                        ) : (
+                          <ChevronRight className="h-4 w-4 shrink-0 text-zinc-400" />
+                        )}
+                      </button>
+
+                      {isOpen && (
+                        <div className="grid grid-cols-1 gap-2 border-t border-zinc-200/80 p-3 sm:grid-cols-2 dark:border-zinc-800/80">
+                          {group.prompts.map((item) => {
+                            const isFill = "fill" in item;
+                            return (
+                              <button
+                                key={item.label}
+                                type="button"
+                                onClick={() => {
+                                  if ("fill" in item) {
+                                    setInput(item.fill);
+                                    requestAnimationFrame(() => {
+                                      const el = textareaRef.current;
+                                      if (el) {
+                                        el.focus();
+                                        el.setSelectionRange(
+                                          el.value.length,
+                                          el.value.length,
+                                        );
+                                      }
+                                    });
+                                  } else {
+                                    void sendMessage(item.prompt);
+                                  }
+                                }}
+                                className="flex flex-col items-start justify-between gap-1 rounded-xl border border-zinc-200 bg-white/90 p-3 text-left transition-all hover:border-indigo-400 hover:bg-white hover:shadow-xs dark:border-zinc-800 dark:bg-zinc-950/70 dark:hover:border-indigo-500/60 dark:hover:bg-zinc-900"
+                              >
+                                <div className="flex w-full items-start justify-between gap-2">
+                                  <span className="text-xs font-medium leading-snug text-zinc-800 dark:text-zinc-200">
+                                    {item.label}
+                                  </span>
+                                  {isFill && (
+                                    <span className="shrink-0 rounded-md bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+                                      Edit
+                                    </span>
+                                  )}
+                                </div>
+                                {item.hint && (
+                                  <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                                    {item.hint}
+                                  </span>
+                                )}
+                              </button>
                             );
-                          }
-                        });
-                      } else {
-                        void sendMessage(item.prompt);
-                      }
-                    }}
-                    className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 text-left text-sm text-zinc-700 transition-all hover:border-indigo-400 hover:bg-white hover:shadow-xs dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300 dark:hover:border-indigo-500/60 dark:hover:bg-zinc-900"
-                  >
-                    {item.label}
-                  </button>
-                ))}
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           ) : (
