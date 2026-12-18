@@ -498,7 +498,7 @@ export function SettingsView() {
         .filter((line) => line.length > 0);
       const clampedRounds = Math.max(
         1,
-        Math.min(100, Math.round(Number(form.maxToolRounds) || 20)),
+        Math.min(250, Math.round(Number(form.maxToolRounds) || 20)),
       );
       await saveSettings({
         ...form,
@@ -1130,14 +1130,14 @@ export function SettingsView() {
                     Max Tool Rounds
                   </label>
                   <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                    Maximum tool-calling steps per message (1–100, default 20).
+                    Maximum tool-calling steps per message (1–250, default 20).
                     Increase for complex multi-file workflows.
                   </p>
                   <input
                     id="max-tool-rounds"
                     type="number"
                     min={1}
-                    max={100}
+                    max={250}
                     step={1}
                     value={form.maxToolRounds}
                     onChange={(e) => {

@@ -11,6 +11,7 @@ import type {
   StreamChunk,
   VoxCpmStatus,
   WhisperXStatus,
+  WorkspaceEntry,
   WorkspaceListing,
 } from "./types";
 
@@ -45,6 +46,16 @@ export const api = {
 
   openWorkspaceEntry(relativePath: string): Promise<void> {
     return invoke<void>("open_workspace_entry", { relativePath });
+  },
+
+  resolveWorkspaceEntry(
+    fileRef: string,
+    conversationId?: string | null,
+  ): Promise<WorkspaceEntry | null> {
+    return invoke<WorkspaceEntry | null>("resolve_workspace_entry", {
+      fileRef,
+      conversationId: conversationId ?? null,
+    });
   },
 
   testConnection(testSettings: AppSettings): Promise<string> {

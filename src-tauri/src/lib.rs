@@ -16,7 +16,7 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use tools::ToolApprovalState;
-use workspace::WorkspaceListing;
+use workspace::{WorkspaceEntry, WorkspaceListing};
 
 #[tauri::command]
 fn get_settings(app: AppHandle) -> Result<AppSettings, String> {
@@ -82,6 +82,31 @@ fn open_workspace_entry(app: AppHandle, relative_path: String) -> Result<(), Str
     app.opener()
         .open_path(&target_str, None::<&str>)
         .map_err(|e| format!("Failed to open file: {e}"))
+}
+
+#[tauri::command]
+fn resolve_workspace_entry(
+    app: AppHandle,
+    db: State<'_, Database>,
+    file_ref: String,
+    conversation_id: Option<String>,
+) -> Result<Option<WorkspaceEntry>, String> {
+    let current_settings = settings::load_settings(&app)?;
+    let workspace_root = workspace::ensure_workspace_dir(&app, &current_settings.workspace_path)?;
+    workspace::allow_workspace_asset_scope(&app, &workspace_root);
+
+    let conv_dir = if let Some(cid) = conversation_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        db.get_conversation(cid)?
+            .and_then(|c| workspace::conversation_dir_path(&workspace_root, &c.folder_name).ok())
+    } else {
+        None
+    };
+
+    Ok(workspace::find_workspace_entry(
+        &workspace_root,
+        conv_dir.as_deref(),
+        &file_ref,
+    ))
 }
 
 #[tauri::command]
@@ -468,6 +493,7 @@ pub fn run() {
             list_workspace_entries,
             reveal_workspace_entry,
             open_workspace_entry,
+            resolve_workspace_entry,
             test_connection,
             list_models,
             get_dependencies_status,

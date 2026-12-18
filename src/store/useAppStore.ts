@@ -118,6 +118,10 @@ interface AppState {
   setSidebarWidth: (width: number) => void;
   resetSidebarWidth: () => void;
   setSelectedMediaFile: (file: WorkspaceEntry | null) => void;
+  openFileFromChat: (
+    fileRef: string,
+    options?: { openExternal?: boolean },
+  ) => Promise<boolean>;
   setChatDraft: (draft: string) => void;
   askAiAboutFile: (file: WorkspaceEntry) => void;
   saveSettings: (next: AppSettings) => Promise<void>;
@@ -215,6 +219,30 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setSelectedMediaFile: (file) => set({ selectedMediaFile: file }),
+
+  openFileFromChat: async (fileRef, options) => {
+    const conversationId = get().activeConversationId;
+    try {
+      const entry = await api.resolveWorkspaceEntry(fileRef, conversationId);
+      if (!entry) return false;
+      const isPlayableMedia =
+        entry.mediaKind === "video" ||
+        entry.mediaKind === "audio" ||
+        entry.mediaKind === "image";
+      if (isPlayableMedia && !options?.openExternal) {
+        set({
+          selectedMediaFile: entry,
+          view: "media",
+          error: null,
+        });
+      } else {
+        await api.openWorkspaceEntry(entry.relativePath);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  },
 
   setChatDraft: (draft) => set({ chatDraft: draft }),
 

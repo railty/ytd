@@ -6,9 +6,11 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Clock,
   Copy,
   Download,
   Film,
+  HelpCircle,
   Languages,
   Loader2,
   Send,
@@ -42,6 +44,75 @@ function formatDuration(totalSecs: number): string {
     return `${h}h ${String(m).padStart(2, "0")}m`;
   }
   return `${m}m ${String(s).padStart(2, "0")}s`;
+}
+
+function parseTimestampMs(iso?: string): number | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+function formatMessageTimestamp(iso: string): string {
+  const ms = parseTimestampMs(iso);
+  if (ms === null) return "";
+  const date = new Date(ms);
+  const now = new Date();
+  const sameYear = date.getFullYear() === now.getFullYear();
+  const sameDay =
+    sameYear &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+
+  if (sameDay) {
+    return date.toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  }
+  if (sameYear) {
+    return date.toLocaleString([], {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  }
+  return date.toLocaleString([], {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+function formatFullTimestamp(iso: string): string {
+  const ms = parseTimestampMs(iso);
+  if (ms === null) return "";
+  return new Date(ms).toLocaleString();
+}
+
+function computeElapsedSecs(startIso?: string, endIso?: string): number | null {
+  const startMs = parseTimestampMs(startIso);
+  const endMs = parseTimestampMs(endIso);
+  if (startMs === null || endMs === null || endMs < startMs) return null;
+  return Math.max(0, Math.round((endMs - startMs) / 1000));
+}
+
+function StreamingElapsedTimer({ startedAtIso }: { startedAtIso?: string }) {
+  const nowMs = useNowTick(true);
+  const startMs = parseTimestampMs(startedAtIso);
+  if (startMs === null) return null;
+  const elapsedSecs = Math.max(0, Math.floor((nowMs - startMs) / 1000));
+  return (
+    <div className="flex items-center gap-1.5 pt-1 text-[11px] text-zinc-400 tabular-nums dark:text-zinc-500">
+      <Clock className="h-3 w-3 shrink-0" />
+      <span>Elapsed {formatDuration(elapsedSecs)}</span>
+    </div>
+  );
 }
 
 function useNowTick(active: boolean): number {
@@ -458,6 +529,9 @@ export function ChatView() {
   const clearError = useAppStore((s) => s.clearError);
   const setView = useAppStore((s) => s.setView);
 
+  const [cheatsheetOpen, setCheatsheetOpen] = useState(false);
+  const composerContainerRef = useRef<HTMLDivElement>(null);
+
   const [openPromptGroups, setOpenPromptGroups] = useState<
     Record<StarterPromptGroupId, boolean>
   >(() => {
@@ -467,6 +541,41 @@ export function ChatView() {
     }
     return initial;
   });
+
+  useEffect(() => {
+    if (!cheatsheetOpen) return;
+    const handleMouseDown = (e: MouseEvent) => {
+      if (
+        composerContainerRef.current &&
+        !composerContainerRef.current.contains(e.target as Node)
+      ) {
+        setCheatsheetOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setCheatsheetOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleMouseDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleMouseDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [cheatsheetOpen]);
+
+  const handlePickCheatsheetPrompt = (promptText: string) => {
+    setInput(promptText);
+    setCheatsheetOpen(false);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el && !el.disabled) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
+  };
 
   const togglePromptGroup = (id: StarterPromptGroupId) => {
     setOpenPromptGroups((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -706,8 +815,15 @@ export function ChatView() {
             </div>
           ) : (
             <>
-              {messages.map((msg) => {
+              {messages.map((msg, idx) => {
                 const isUser = msg.role === "user";
+                const prevMsg = idx > 0 ? messages[idx - 1] : undefined;
+                const formattedTime = formatMessageTimestamp(msg.createdAt);
+                const fullTime = formatFullTimestamp(msg.createdAt);
+                const durationSecs =
+                  !isUser && prevMsg?.role === "user"
+                    ? computeElapsedSecs(prevMsg.createdAt, msg.createdAt)
+                    : null;
                 return (
                   <div
                     key={msg.id}
@@ -726,27 +842,57 @@ export function ChatView() {
                             {msg.content}
                           </div>
                         </div>
-                        {!isStreaming && (
-                          <div className="mt-1 flex justify-end opacity-0 transition-opacity group-hover/msg:opacity-100 focus-within:opacity-100">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleUndoToMessage(msg.id, msg.content)
-                              }
-                              title="Undo to this point"
-                              className="flex items-center gap-1 rounded-md px-2 py-0.5 text-xs text-zinc-400 transition-colors hover:bg-zinc-200/70 hover:text-zinc-700 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                        <div className="mt-1 flex items-center justify-end gap-2">
+                          {!isStreaming && (
+                            <div className="opacity-0 transition-opacity group-hover/msg:opacity-100 focus-within:opacity-100">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleUndoToMessage(msg.id, msg.content)
+                                }
+                                title="Undo to this point"
+                                className="flex items-center gap-1 rounded-md px-2 py-0.5 text-xs text-zinc-400 transition-colors hover:bg-zinc-200/70 hover:text-zinc-700 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                              >
+                                <Undo2 className="h-3.5 w-3.5" />
+                                <span>Undo to this point</span>
+                              </button>
+                            </div>
+                          )}
+                          {formattedTime && (
+                            <time
+                              dateTime={msg.createdAt}
+                              title={fullTime}
+                              className="text-[11px] text-zinc-400 tabular-nums dark:text-zinc-500"
                             >
-                              <Undo2 className="h-3.5 w-3.5" />
-                              <span>Undo to this point</span>
-                            </button>
-                          </div>
-                        )}
+                              {formattedTime}
+                            </time>
+                          )}
+                        </div>
                       </div>
                     ) : (
                       <div className="group min-w-0 max-w-[85%] flex-1 rounded-2xl rounded-tl-sm border border-zinc-200/80 bg-zinc-50/80 px-4 py-3 text-zinc-900 dark:border-zinc-800/80 dark:bg-zinc-900/70 dark:text-zinc-100">
                         <MarkdownRenderer content={msg.content} />
-                        <div className="mt-2 flex justify-end opacity-0 transition-opacity group-hover:opacity-100">
-                          <CopyMessageButton text={msg.content} />
+                        <div className="mt-2 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-[11px] text-zinc-400 tabular-nums dark:text-zinc-500">
+                            {formattedTime && (
+                              <time dateTime={msg.createdAt} title={fullTime}>
+                                {formattedTime}
+                              </time>
+                            )}
+                            {durationSecs !== null && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span
+                                  title={`Task duration: ${formatDuration(durationSecs)}`}
+                                >
+                                  {formatDuration(durationSecs)}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          <div className="opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                            <CopyMessageButton text={msg.content} />
+                          </div>
                         </div>
                       </div>
                     )}
@@ -871,6 +1017,14 @@ export function ChatView() {
                         <span className="ml-1.5">Thinking…</span>
                       </div>
                     ) : null}
+
+                    <StreamingElapsedTimer
+                      startedAtIso={
+                        messages[messages.length - 1]?.role === "user"
+                          ? messages[messages.length - 1].createdAt
+                          : undefined
+                      }
+                    />
                   </div>
                 </div>
               )}
@@ -900,43 +1054,132 @@ export function ChatView() {
 
       {/* Bottom composer */}
       <div className="border-t border-zinc-200 bg-white/90 px-4 py-3 backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-950/90">
-        <form
-          onSubmit={(e) => void handleSubmit(e)}
-          className="mx-auto flex max-w-3xl items-end gap-2 rounded-2xl border border-zinc-300 bg-zinc-50 px-3 py-2 shadow-xs transition-colors focus-within:border-indigo-500 focus-within:bg-white dark:border-zinc-700 dark:bg-zinc-900 dark:focus-within:border-indigo-500 dark:focus-within:bg-zinc-900"
-        >
-          <textarea
-            ref={textareaRef}
-            autoFocus
-            rows={1}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={handleKeyDown}
-            disabled={isStreaming}
-            placeholder="Ask a question… (Enter to send, Shift+Enter for new line)"
-            className="max-h-44 flex-1 resize-none bg-transparent py-1.5 text-sm text-zinc-900 placeholder-zinc-400 focus:outline-none disabled:opacity-60 dark:text-zinc-100 dark:placeholder-zinc-500"
-          />
+        <div ref={composerContainerRef} className="relative mx-auto max-w-3xl">
+          {cheatsheetOpen && (
+            <div
+              role="dialog"
+              aria-label="Prompt shortcuts cheatsheet"
+              className="absolute right-0 bottom-full left-0 z-30 mb-2.5 flex max-h-[65vh] flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-xl dark:border-zinc-700/80 dark:bg-zinc-900"
+            >
+              <div className="flex items-center justify-between gap-2 border-b border-zinc-200/80 px-4 py-2.5 dark:border-zinc-800">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Sparkles className="h-4 w-4 shrink-0 text-indigo-500" />
+                  <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                    Prompt Shortcuts
+                  </span>
+                  <span className="hidden truncate text-xs text-zinc-500 sm:inline dark:text-zinc-400">
+                    — click any shortcut to fill the input box
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCheatsheetOpen(false)}
+                  title="Close shortcuts"
+                  className="rounded-lg p-1 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
 
-          {isStreaming ? (
+              <div className="flex-1 space-y-3.5 overflow-y-auto p-3.5">
+                {STARTER_PROMPT_GROUPS.map((group) => (
+                  <div key={group.id} className="space-y-1.5">
+                    <div className="flex items-center gap-2 px-1">
+                      <span className="text-indigo-600 dark:text-indigo-400">
+                        {renderGroupIcon(group.id)}
+                      </span>
+                      <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                        {group.title}
+                      </span>
+                      <span className="truncate text-[11px] text-zinc-400 dark:text-zinc-500">
+                        {group.subtitle}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                      {group.prompts.map((item) => {
+                        const promptText =
+                          "fill" in item ? item.fill : item.prompt;
+                        return (
+                          <button
+                            key={item.label}
+                            type="button"
+                            onClick={() =>
+                              handlePickCheatsheetPrompt(promptText)
+                            }
+                            title={promptText}
+                            className="flex flex-col items-start gap-0.5 rounded-xl border border-zinc-200/90 bg-zinc-50/70 px-3 py-2 text-left transition-all hover:border-indigo-400 hover:bg-white hover:shadow-xs dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-indigo-500/60 dark:hover:bg-zinc-800/80"
+                          >
+                            <span className="text-xs font-medium leading-snug text-zinc-800 dark:text-zinc-200">
+                              {item.label}
+                            </span>
+                            {item.hint && (
+                              <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                                {item.hint}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <form
+            onSubmit={(e) => void handleSubmit(e)}
+            className="flex items-end gap-2 rounded-2xl border border-zinc-300 bg-zinc-50 px-3 py-2 shadow-xs transition-colors focus-within:border-indigo-500 focus-within:bg-white dark:border-zinc-700 dark:bg-zinc-900 dark:focus-within:border-indigo-500 dark:focus-within:bg-zinc-900"
+          >
+            <textarea
+              ref={textareaRef}
+              autoFocus
+              rows={1}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={handleKeyDown}
+              disabled={isStreaming}
+              placeholder="Ask a question… (Enter to send, Shift+Enter for new line)"
+              className="max-h-44 flex-1 resize-none bg-transparent py-1.5 text-sm text-zinc-900 placeholder-zinc-400 focus:outline-none disabled:opacity-60 dark:text-zinc-100 dark:placeholder-zinc-500"
+            />
+
             <button
               type="button"
-              onClick={() => void stopGeneration()}
-              title="Stop generating"
-              className="flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-red-600 px-3 text-xs font-medium text-white shadow-xs transition-colors hover:bg-red-500"
+              onClick={() => setCheatsheetOpen((open) => !open)}
+              aria-expanded={cheatsheetOpen}
+              aria-haspopup="dialog"
+              title="Prompt shortcuts cheatsheet"
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors ${
+                cheatsheetOpen
+                  ? "bg-indigo-100 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-300"
+                  : "text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+              }`}
             >
-              <Square className="h-3.5 w-3.5 fill-current" />
-              Stop
+              <HelpCircle className="h-4 w-4" />
             </button>
-          ) : (
-            <button
-              type="submit"
-              disabled={!input.trim()}
-              title="Send message"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs transition-colors hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <Send className="h-4 w-4" />
-            </button>
-          )}
-        </form>
+
+            {isStreaming ? (
+              <button
+                type="button"
+                onClick={() => void stopGeneration()}
+                title="Stop generating"
+                className="flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-red-600 px-3 text-xs font-medium text-white shadow-xs transition-colors hover:bg-red-500"
+              >
+                <Square className="h-3.5 w-3.5 fill-current" />
+                Stop
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!input.trim()}
+                title="Send message"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs transition-colors hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Send className="h-4 w-4" />
+              </button>
+            )}
+          </form>
+        </div>
       </div>
     </div>
   );

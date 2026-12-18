@@ -291,7 +291,7 @@ pub async fn stream_chat_completion(
     let mut cancelled = false;
     let mut ran_any_tool = false;
     let mut pending_tool_results = false;
-    let max_tool_rounds = settings.max_tool_rounds.clamp(1, 100);
+    let max_tool_rounds = settings.max_tool_rounds.clamp(1, 250);
 
     // First round prompt is the user's message; subsequent rounds append assistant tool calls + tool results
     let mut next_turn_message = Message::user(user_prompt.to_string());

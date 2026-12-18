@@ -126,6 +126,137 @@ pub fn list_directory_entries(
     })
 }
 
+pub fn build_workspace_entry(workspace_root: &Path, path: &Path) -> Option<WorkspaceEntry> {
+    let metadata = fs::metadata(path).ok()?;
+    let is_dir = metadata.is_dir();
+    let name = path.file_name()?.to_string_lossy().to_string();
+    let size = if is_dir { 0 } else { metadata.len() };
+    let modified_at = metadata
+        .modified()
+        .ok()
+        .map(|t| DateTime::<Utc>::from(t).to_rfc3339());
+    let rel = path
+        .strip_prefix(workspace_root)
+        .map(normalize_relative_path)
+        .unwrap_or_else(|_| name.clone());
+    let media_kind = classify_media_kind(path, is_dir).to_string();
+
+    Some(WorkspaceEntry {
+        name,
+        relative_path: rel,
+        absolute_path: path.to_string_lossy().to_string(),
+        is_dir,
+        size,
+        modified_at,
+        media_kind,
+    })
+}
+
+fn find_file_by_name_bfs(root: &Path, target_name_lower: &str, max_depth: usize) -> Option<PathBuf> {
+    use std::collections::VecDeque;
+
+    let mut queue = VecDeque::new();
+    queue.push_back((root.to_path_buf(), 0usize));
+    let mut visited_dirs = 0usize;
+
+    while let Some((dir, depth)) = queue.pop_front() {
+        if visited_dirs >= 200 {
+            break;
+        }
+        visited_dirs += 1;
+
+        let read_dir = match fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(_) => continue,
+        };
+
+        let mut subdirs = Vec::new();
+        for item in read_dir.flatten() {
+            let path = item.path();
+            let file_type = match item.file_type() {
+                Ok(ft) => ft,
+                Err(_) => continue,
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            if file_type.is_file() {
+                if item.file_name().to_string_lossy().to_lowercase() == target_name_lower {
+                    return Some(path);
+                }
+            } else if file_type.is_dir() && depth < max_depth {
+                subdirs.push(path);
+            }
+        }
+
+        for sub in subdirs {
+            queue.push_back((sub, depth + 1));
+        }
+    }
+
+    None
+}
+
+pub fn find_workspace_entry(
+    workspace_root: &Path,
+    conv_dir: Option<&Path>,
+    file_ref: &str,
+) -> Option<WorkspaceEntry> {
+    let trimmed = file_ref
+        .trim()
+        .trim_matches(|c| c == '`' || c == '"' || c == '\'')
+        .trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // 1. Direct path lookup (conversation dir first with workspace fallback, or workspace root)
+    if let Some(cd) = conv_dir {
+        if let Ok(candidate) = resolve_read_path(workspace_root, cd, trimmed, None, true) {
+            if candidate.is_file() {
+                return build_workspace_entry(workspace_root, &candidate);
+            }
+        }
+    } else {
+        let stripped = if trimmed.len() >= 10 && trimmed[..10].eq_ignore_ascii_case("workspace:") {
+            trimmed[10..].trim_start_matches(|c| c == '/' || c == '\\')
+        } else {
+            trimmed
+        };
+        if let Ok(candidate) = resolve_safe_path(workspace_root, stripped) {
+            if candidate.is_file() {
+                return build_workspace_entry(workspace_root, &candidate);
+            }
+        }
+    }
+
+    // 2. Fallback: search by filename inside conversation dir (depth <= 3), then workspace root (depth <= 2)
+    let file_name = Path::new(trimmed)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())?;
+    if file_name.is_empty() {
+        return None;
+    }
+
+    if let Some(cd) = conv_dir {
+        if cd.is_dir() {
+            if let Some(found) = find_file_by_name_bfs(cd, &file_name, 3) {
+                if check_symlink_within_root(workspace_root, &found).is_ok() {
+                    return build_workspace_entry(workspace_root, &found);
+                }
+            }
+        }
+    }
+
+    if let Some(found) = find_file_by_name_bfs(workspace_root, &file_name, 2) {
+        if check_symlink_within_root(workspace_root, &found).is_ok() {
+            return build_workspace_entry(workspace_root, &found);
+        }
+    }
+
+    None
+}
+
 pub fn default_workspace_dir(app: &AppHandle) -> Result<PathBuf, String> {
     if let Ok(doc_dir) = app.path().document_dir() {
         return Ok(doc_dir.join("YTD AI"));

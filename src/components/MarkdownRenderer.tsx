@@ -1,8 +1,150 @@
-import { type ReactNode, useState } from "react";
+import { createContext, type ReactNode, useContext, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
-import { Check, Copy } from "lucide-react";
+import {
+  Check,
+  Copy,
+  FileText,
+  Film,
+  Image as ImageIcon,
+  Volume2,
+} from "lucide-react";
+import { useAppStore } from "../store/useAppStore";
+
+const IsInsidePreContext = createContext(false);
+
+const VIDEO_EXTS = new Set([
+  "mp4",
+  "webm",
+  "mkv",
+  "mov",
+  "m4v",
+  "avi",
+  "ogv",
+  "ts",
+  "flv",
+  "wmv",
+]);
+const AUDIO_EXTS = new Set([
+  "mp3",
+  "wav",
+  "m4a",
+  "ogg",
+  "flac",
+  "aac",
+  "opus",
+  "wma",
+]);
+const IMAGE_EXTS = new Set([
+  "png",
+  "jpg",
+  "jpeg",
+  "gif",
+  "webp",
+  "bmp",
+  "svg",
+]);
+const DOC_EXTS = new Set([
+  "srt",
+  "vtt",
+  "ass",
+  "txt",
+  "md",
+  "json",
+  "csv",
+  "pdf",
+  "zip",
+]);
+
+function getFileExtension(text: string): string | null {
+  const trimmed = text.trim();
+  if (
+    trimmed.length < 3 ||
+    trimmed.length > 260 ||
+    trimmed.includes("\n") ||
+    trimmed.includes("\r") ||
+    /^(https?:\/\/|mailto:|--?|\$)/i.test(trimmed)
+  ) {
+    return null;
+  }
+  const match = /\.([a-z0-9]{2,5})$/i.exec(trimmed);
+  if (!match) return null;
+  const ext = match[1].toLowerCase();
+  if (
+    VIDEO_EXTS.has(ext) ||
+    AUDIO_EXTS.has(ext) ||
+    IMAGE_EXTS.has(ext) ||
+    DOC_EXTS.has(ext)
+  ) {
+    return ext;
+  }
+  return null;
+}
+
+function isExternalHref(href: string): boolean {
+  return /^(https?:\/\/|mailto:|#)/i.test(href.trim());
+}
+
+function WorkspaceFileLink({
+  fileRef,
+  ext,
+  label,
+}: {
+  fileRef: string;
+  ext: string | null;
+  label?: ReactNode;
+}) {
+  const openFileFromChat = useAppStore((s) => s.openFileFromChat);
+  const [notFound, setNotFound] = useState(false);
+
+  const isVideo = ext !== null && VIDEO_EXTS.has(ext);
+  const isAudio = ext !== null && AUDIO_EXTS.has(ext);
+  const isImage = ext !== null && IMAGE_EXTS.has(ext);
+  const isMedia = isVideo || isAudio || isImage;
+
+  const handleClick = async (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    const ok = await openFileFromChat(fileRef, {
+      openExternal: e.ctrlKey || e.metaKey,
+    });
+    if (!ok) {
+      setNotFound(true);
+      window.setTimeout(() => setNotFound(false), 2000);
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={(e) => void handleClick(e)}
+      title={
+        notFound
+          ? "File not found in workspace"
+          : isMedia
+            ? "Click to open in Media Player (Ctrl+Click to open with default app)"
+            : "Click to open file"
+      }
+      className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded-md border border-indigo-200/80 bg-indigo-50/80 px-1.5 py-0.5 align-baseline font-mono text-[0.85em] text-indigo-700 transition-colors hover:border-indigo-400 hover:bg-indigo-100/90 hover:underline dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-300 dark:hover:border-indigo-400/60 dark:hover:bg-indigo-500/25"
+    >
+      {isVideo ? (
+        <Film className="h-3.5 w-3.5 shrink-0" />
+      ) : isAudio ? (
+        <Volume2 className="h-3.5 w-3.5 shrink-0" />
+      ) : isImage ? (
+        <ImageIcon className="h-3.5 w-3.5 shrink-0" />
+      ) : (
+        <FileText className="h-3.5 w-3.5 shrink-0" />
+      )}
+      <span className="break-all text-left">{label ?? fileRef}</span>
+      {notFound && (
+        <span className="ml-0.5 shrink-0 font-sans text-[10px] text-amber-600 dark:text-amber-400">
+          (not found)
+        </span>
+      )}
+    </button>
+  );
+}
 
 function extractText(node: ReactNode): string {
   if (typeof node === "string" || typeof node === "number") {
@@ -100,6 +242,26 @@ function MarkdownImage({
   );
 }
 
+function MarkdownCode({
+  className,
+  children,
+  ...props
+}: React.HTMLAttributes<HTMLElement>) {
+  const insidePre = useContext(IsInsidePreContext);
+  if (!insidePre && !className) {
+    const text = extractText(children);
+    const ext = getFileExtension(text);
+    if (ext) {
+      return <WorkspaceFileLink fileRef={text.trim()} ext={ext} />;
+    }
+  }
+  return (
+    <code className={className} {...props}>
+      {children}
+    </code>
+  );
+}
+
 export function MarkdownRenderer({ content }: { content: string }) {
   return (
     <div className="markdown-body">
@@ -119,9 +281,31 @@ export function MarkdownRenderer({ content }: { content: string }) {
               ).props;
               codeClass = childProps?.className || "";
             }
-            return <CodeBlock className={codeClass}>{children}</CodeBlock>;
+            return (
+              <IsInsidePreContext.Provider value={true}>
+                <CodeBlock className={codeClass}>{children}</CodeBlock>
+              </IsInsidePreContext.Provider>
+            );
+          },
+          code(props) {
+            return <MarkdownCode {...props} />;
           },
           a({ href, children, ...props }) {
+            if (href && !isExternalHref(href)) {
+              let decoded = href;
+              try {
+                decoded = decodeURIComponent(href);
+              } catch {
+                // Keep raw href if malformed percent-encoding
+              }
+              return (
+                <WorkspaceFileLink
+                  fileRef={decoded}
+                  ext={getFileExtension(decoded)}
+                  label={children}
+                />
+              );
+            }
             return (
               <a
                 href={href}

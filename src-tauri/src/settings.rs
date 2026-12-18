@@ -196,7 +196,7 @@ pub fn load_settings(app: &AppHandle) -> Result<AppSettings, String> {
         needs_save = true;
     }
 
-    let clamped_rounds = settings.max_tool_rounds.clamp(1, 100);
+    let clamped_rounds = settings.max_tool_rounds.clamp(1, 250);
     if clamped_rounds != settings.max_tool_rounds {
         settings.max_tool_rounds = clamped_rounds;
         needs_save = true;
@@ -228,7 +228,7 @@ pub fn save_settings(app: &AppHandle, settings: &AppSettings) -> Result<(), Stri
         to_save.powershell_approval_mode = default_powershell_approval_mode();
     }
     to_save.powershell_timeout_secs = to_save.powershell_timeout_secs.clamp(5, 3600);
-    to_save.max_tool_rounds = to_save.max_tool_rounds.clamp(1, 100);
+    to_save.max_tool_rounds = to_save.max_tool_rounds.clamp(1, 250);
     to_save.powershell_allowlist = to_save
         .powershell_allowlist
         .into_iter()
