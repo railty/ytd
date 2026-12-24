@@ -42,6 +42,7 @@ import { useUpdaterStore } from "../store/useUpdaterStore";
 import type {
   AppMode,
   AppSettings,
+  DepCheckSummary,
   DependenciesStatus,
   GpuInfo,
   PowerShellApprovalMode,
@@ -185,6 +186,9 @@ export function SettingsView() {
     message: string;
   } | null>(null);
   const [depsStatus, setDepsStatus] = useState<DependenciesStatus | null>(null);
+  const [depsChecking, setDepsChecking] = useState(false);
+  const [depsCheckResult, setDepsCheckResult] =
+    useState<DepCheckSummary | null>(null);
   const [depsSyncing, setDepsSyncing] = useState(false);
   const [depsProgressText, setDepsProgressText] = useState<string | null>(null);
   const [depsProgressPct, setDepsProgressPct] = useState<number | null>(null);
@@ -438,6 +442,48 @@ export function SettingsView() {
     }
   };
 
+  const handleCheckDependencies = async () => {
+    setDepsChecking(true);
+    setDepsNotice(null);
+    try {
+      const result = await api.checkDependencies();
+      setDepsCheckResult(result);
+      setDepsStatus(result.status);
+      if (result.updateCount > 0 || result.missingCount > 0) {
+        const parts: string[] = [];
+        if (result.updateCount > 0) {
+          parts.push(
+            `${result.updateCount} update${result.updateCount > 1 ? "s" : ""} available`,
+          );
+        }
+        if (result.missingCount > 0) {
+          parts.push(`${result.missingCount} missing`);
+        }
+        setDepsNotice({
+          ok: true,
+          message: `${parts.join(", ")}. Click Download / Update Dependencies to install.`,
+        });
+      } else if (result.unknownCount > 0) {
+        setDepsNotice({
+          ok: true,
+          message: `Could not verify ${result.unknownCount} dependenc${result.unknownCount > 1 ? "ies" : "y"}; ${result.upToDateCount} up to date.`,
+        });
+      } else {
+        setDepsNotice({
+          ok: true,
+          message: "All dependencies are up to date.",
+        });
+      }
+    } catch (err) {
+      setDepsNotice({
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setDepsChecking(false);
+    }
+  };
+
   const handleSyncDependencies = async () => {
     setDepsSyncing(true);
     setDepsNotice(null);
@@ -468,6 +514,7 @@ export function SettingsView() {
         }
       });
       setDepsStatus(summary.status);
+      setDepsCheckResult(null);
       const msg =
         summary.updated === 0
           ? "All dependencies are already up to date."
@@ -610,11 +657,14 @@ export function SettingsView() {
         )
       : availableModels;
 
-  const depsBadge = depsStatus
-    ? depsStatus.allInstalled
-      ? `All ${depsStatus.total} ready`
-      : `${depsStatus.installed}/${depsStatus.total} installed`
-    : undefined;
+  const depsBadge =
+    depsCheckResult && depsCheckResult.updateCount > 0
+      ? `${depsCheckResult.updateCount} update${depsCheckResult.updateCount > 1 ? "s" : ""} available`
+      : depsStatus
+        ? depsStatus.allInstalled
+          ? `All ${depsStatus.total} ready`
+          : `${depsStatus.installed}/${depsStatus.total} installed`
+        : undefined;
 
   const installedAddins = [
     voxcpmStatus?.installed ? "VoxCPM" : null,
@@ -1273,20 +1323,106 @@ export function SettingsView() {
                   : "Download or update managed skill executables."}
               </p>
 
-              <button
-                type="button"
-                disabled={depsSyncing}
-                onClick={() => void handleSyncDependencies()}
-                className="inline-flex items-center gap-2 rounded-xl border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
-              >
-                {depsSyncing ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Download className="h-4 w-4" />
-                )}
-                {depsSyncing ? "Updating…" : "Download / Update Dependencies"}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={depsChecking || depsSyncing}
+                  onClick={() => void handleCheckDependencies()}
+                  className="inline-flex items-center gap-2 rounded-xl border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                >
+                  <RefreshCw
+                    className={`h-4 w-4 ${depsChecking ? "animate-spin" : ""}`}
+                  />
+                  {depsChecking ? "Checking…" : "Check for Updates"}
+                </button>
+                <button
+                  type="button"
+                  disabled={depsSyncing || depsChecking}
+                  onClick={() => void handleSyncDependencies()}
+                  className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition-colors disabled:opacity-50 ${
+                    depsCheckResult &&
+                    (depsCheckResult.updateCount > 0 ||
+                      depsCheckResult.missingCount > 0)
+                      ? "bg-indigo-600 text-white shadow-xs hover:bg-indigo-500"
+                      : "border border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                  }`}
+                >
+                  {depsSyncing ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Download className="h-4 w-4" />
+                  )}
+                  {depsSyncing ? "Updating…" : "Download / Update Dependencies"}
+                </button>
+              </div>
             </div>
+
+            {depsCheckResult && !depsSyncing && (
+              <div className="mt-3 divide-y divide-zinc-200/80 overflow-hidden rounded-xl border border-zinc-200 bg-white dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-900">
+                {depsCheckResult.items.map((item) => {
+                  const statusLabel =
+                    item.status === "up_to_date"
+                      ? "Up to date"
+                      : item.status === "update_available"
+                        ? "Update available"
+                        : item.status === "missing"
+                          ? "Missing"
+                          : "Unable to verify";
+                  const statusClass =
+                    item.status === "up_to_date"
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+                      : item.status === "update_available"
+                        ? "border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-300"
+                        : item.status === "missing"
+                          ? "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
+                          : "border-zinc-200 bg-zinc-50 text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300";
+                  const fmtDate = (raw: string | null) => {
+                    if (!raw) return null;
+                    const parsed = Date.parse(raw);
+                    return Number.isNaN(parsed)
+                      ? raw
+                      : new Date(parsed).toLocaleDateString();
+                  };
+                  const installedDate = fmtDate(item.installedLastModified);
+                  const latestDate = fmtDate(item.remoteLastModified);
+                  return (
+                    <div
+                      key={item.name}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-mono font-medium text-zinc-800 dark:text-zinc-200">
+                          {item.name}
+                        </span>
+                        {(installedDate || latestDate) && (
+                          <span className="ml-2 text-zinc-500 dark:text-zinc-400">
+                            {item.status === "update_available" &&
+                            installedDate &&
+                            latestDate
+                              ? `${installedDate} → ${latestDate}`
+                              : installedDate
+                                ? `Installed ${installedDate}`
+                                : latestDate
+                                  ? `Latest ${latestDate}`
+                                  : null}
+                          </span>
+                        )}
+                        {item.error && (
+                          <span className="ml-2 text-zinc-500 dark:text-zinc-400">
+                            ({item.error})
+                          </span>
+                        )}
+                      </div>
+                      <span
+                        className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusClass}`}
+                      >
+                        {statusLabel}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
             {depsSyncing && depsProgressText && (
               <div className="mt-3 space-y-1.5">

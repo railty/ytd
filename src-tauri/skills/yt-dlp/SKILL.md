@@ -152,11 +152,19 @@ If the user also wants to **trim/cut clips, compress/resize, extract frames/GIFs
 
 ## Troubleshooting (Windows)
 
+- **YouTube `"Sign in to confirm you're not a bot"` / `LOGIN_REQUIRED` on public videos**:
+  1. **Before asking the user for cookies or login**, automatically retry the command with the `web_embedded` player client (uses `deno.exe` and requires no cookies):
+     ```powershell
+     yt-dlp --newline --extractor-args 'youtube:player_client=web_embedded' -P 'downloads' -f 'bestvideo[height<=1080]+bestaudio/best[height<=1080]' --merge-output-format mp4 -o '%(title)s.%(ext)s' 'https://www.youtube.com/watch?v=VIDEO_ID'
+     ```
+     (Add `--extractor-args 'youtube:player_client=web_embedded'` to metadata/format checks like `-F` or subtitle downloads too. Note: some formats may be `m3u8` rather than separate `https` streams, which `yt-dlp` downloads and muxes fine with `ffmpeg`.)
+  2. If `web_embedded` still fails, tell the user to open **Settings → Dependencies** and click **Download / Update Dependencies** to get the latest `yt-dlp.exe`.
+  3. Only ask for browser cookies or `cookies.txt` if both the retry and update fail (or the video is genuinely private, age-gated, or members-only).
 - **YouTube HTTP 403 / extractor errors / missing formats**:
   1. Ensure `deno.exe` is installed in `$env:YTD_BIN_DIR` (required for YouTube JS player extraction).
   2. Tell the user to open **Settings → Dependencies** and click **Download / Update Dependencies** to get the latest `yt-dlp.exe` (YouTube frequently changes its player).
-- **Login-required, private, or age-gated videos**:
-  - On Windows, `--cookies-from-browser chrome` often fails due to Chrome's App-Bound Encryption. Prefer `--cookies-from-browser firefox` or ask the user to export a `cookies.txt` file into the workspace and pass `--cookies 'cookies.txt'`.
+- **Login-required, private, or age-gated videos** (only after `web_embedded` fails):
+  - On Windows, `--cookies-from-browser chrome` (and `edge`) often fail due to browser cookie locking / App-Bound Encryption. Prefer `--cookies-from-browser firefox` or ask the user to export a `cookies.txt` file into the workspace and pass `--cookies 'cookies.txt'`.
 - **Interrupted downloads**: Simply re-run the same command — `yt-dlp` automatically resumes partial `.part` files.
 - **Timeout on very large downloads**: Remind the user they can increase `powershellTimeoutSecs` in `settings.json` (default 300s).
 

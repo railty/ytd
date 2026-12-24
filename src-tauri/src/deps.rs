@@ -78,6 +78,29 @@ pub struct DepSyncSummary {
     pub status: DependenciesStatus,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DepCheckItem {
+    pub name: String,
+    pub installed: bool,
+    pub status: String,
+    pub installed_last_modified: Option<String>,
+    pub remote_last_modified: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DepCheckSummary {
+    pub items: Vec<DepCheckItem>,
+    pub missing_count: usize,
+    pub update_count: usize,
+    pub up_to_date_count: usize,
+    pub unknown_count: usize,
+    pub total: usize,
+    pub status: DependenciesStatus,
+}
+
 #[derive(Debug, Clone)]
 struct RemoteFingerprint {
     final_url: String,
@@ -269,6 +292,118 @@ fn extract_executables_from_zip(
     }
 
     Ok(())
+}
+
+pub async fn check_dependencies(app: &AppHandle) -> Result<DepCheckSummary, String> {
+    let current = settings::load_settings(app)?;
+    let bin = bin_dir(app)?;
+    let manifest = load_manifest(&bin);
+
+    let client = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
+
+    let mut items = Vec::with_capacity(current.dependencies.len());
+    let mut missing_count = 0usize;
+    let mut update_count = 0usize;
+    let mut up_to_date_count = 0usize;
+    let mut unknown_count = 0usize;
+
+    for dep in &current.dependencies {
+        let installed = all_executables_exist(&bin, dep);
+        if !installed {
+            missing_count += 1;
+            items.push(DepCheckItem {
+                name: dep.name.clone(),
+                installed: false,
+                status: "missing".to_string(),
+                installed_last_modified: None,
+                remote_last_modified: None,
+                error: None,
+            });
+            continue;
+        }
+
+        let record = manifest.entries.get(&dep.name);
+        let installed_last_modified = record.and_then(|r| r.last_modified.clone());
+
+        match client.head(&dep.url).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                let remote = fingerprint_from_response(&resp);
+                let remote_last_modified = remote.last_modified.clone();
+                if let Some(rec) = record {
+                    if is_up_to_date(rec, &dep.url, &remote) {
+                        up_to_date_count += 1;
+                        items.push(DepCheckItem {
+                            name: dep.name.clone(),
+                            installed: true,
+                            status: "up_to_date".to_string(),
+                            installed_last_modified,
+                            remote_last_modified,
+                            error: None,
+                        });
+                    } else {
+                        update_count += 1;
+                        items.push(DepCheckItem {
+                            name: dep.name.clone(),
+                            installed: true,
+                            status: "update_available".to_string(),
+                            installed_last_modified,
+                            remote_last_modified,
+                            error: None,
+                        });
+                    }
+                } else {
+                    unknown_count += 1;
+                    items.push(DepCheckItem {
+                        name: dep.name.clone(),
+                        installed: true,
+                        status: "unknown".to_string(),
+                        installed_last_modified,
+                        remote_last_modified,
+                        error: Some("No local version record found; click Update to sync.".to_string()),
+                    });
+                }
+            }
+            Ok(resp) => {
+                unknown_count += 1;
+                items.push(DepCheckItem {
+                    name: dep.name.clone(),
+                    installed: true,
+                    status: "unknown".to_string(),
+                    installed_last_modified,
+                    remote_last_modified: None,
+                    error: Some(format!("HTTP {}", resp.status())),
+                });
+            }
+            Err(err) => {
+                unknown_count += 1;
+                items.push(DepCheckItem {
+                    name: dep.name.clone(),
+                    installed: true,
+                    status: "unknown".to_string(),
+                    installed_last_modified,
+                    remote_last_modified: None,
+                    error: Some(err.to_string()),
+                });
+            }
+        }
+    }
+
+    let status = compute_status(&bin, &current.dependencies);
+    let total = items.len();
+    Ok(DepCheckSummary {
+        items,
+        missing_count,
+        update_count,
+        up_to_date_count,
+        unknown_count,
+        total,
+        status,
+    })
 }
 
 pub async fn sync_dependencies(

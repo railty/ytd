@@ -39,6 +39,31 @@ export interface DepSyncSummary {
   status: DependenciesStatus;
 }
 
+export type DepItemCheckStatus =
+  | "up_to_date"
+  | "update_available"
+  | "missing"
+  | "unknown";
+
+export interface DepCheckItem {
+  name: string;
+  installed: boolean;
+  status: DepItemCheckStatus;
+  installedLastModified: string | null;
+  remoteLastModified: string | null;
+  error: string | null;
+}
+
+export interface DepCheckSummary {
+  items: DepCheckItem[];
+  missingCount: number;
+  updateCount: number;
+  upToDateCount: number;
+  unknownCount: number;
+  total: number;
+  status: DependenciesStatus;
+}
+
 export interface GpuInfo {
   hasNvidiaGpu: boolean;
   name: string | null;

@@ -4,6 +4,7 @@ import type {
   AppSettings,
   ChatMessage,
   Conversation,
+  DepCheckSummary,
   DependenciesStatus,
   DepSyncEvent,
   DepSyncSummary,
@@ -68,6 +69,10 @@ export const api = {
 
   getDependenciesStatus(): Promise<DependenciesStatus> {
     return invoke<DependenciesStatus>("get_dependencies_status");
+  },
+
+  checkDependencies(): Promise<DepCheckSummary> {
+    return invoke<DepCheckSummary>("check_dependencies");
   },
 
   syncDependencies(

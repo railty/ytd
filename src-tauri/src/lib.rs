@@ -9,7 +9,7 @@ mod workspace;
 
 use addins::{AddinInstallEvent, GpuInfo, VoxCpmStatus, WhisperXStatus};
 use db::{ChatMessage, Conversation, Database};
-use deps::{DepSyncEvent, DepSyncSummary, DependenciesStatus};
+use deps::{DepCheckSummary, DepSyncEvent, DepSyncSummary, DependenciesStatus};
 use llm::{GenerationState, StreamChunk};
 use settings::AppSettings;
 use tauri::ipc::Channel;
@@ -142,6 +142,11 @@ async fn list_models(llm_url: String, api_key: String) -> Result<Vec<String>, St
 #[tauri::command]
 fn get_dependencies_status(app: AppHandle) -> Result<DependenciesStatus, String> {
     deps::get_status(&app)
+}
+
+#[tauri::command]
+async fn check_dependencies(app: AppHandle) -> Result<DepCheckSummary, String> {
+    deps::check_dependencies(&app).await
 }
 
 #[tauri::command]
@@ -497,6 +502,7 @@ pub fn run() {
             test_connection,
             list_models,
             get_dependencies_status,
+            check_dependencies,
             sync_dependencies,
             check_gpu_capability,
             get_voxcpm_status,
